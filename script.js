@@ -554,6 +554,8 @@ function loadSavedTheme() {
 function renderBoard(animateAutoFill = false) {
     document.documentElement.style.setProperty("--board-size", boardSize);
 
+    document.documentElement.classList.toggle("board-13", boardSize === 13);
+
     boardDiv.innerHTML = "";
     columnLabelsDiv.innerHTML = "";
     rowLabelsDiv.innerHTML = "";

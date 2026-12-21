@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { replayMoves } from "../mcts/chess-engine.js";
+import { candidates, settledValue, solveEndgame } from "./endgame.mjs";
 import { chooseMove } from "./search.mjs";
 
+const settings = { rootWidth: 16, simulations: 128 };
 const flat = async env => ({ policy: new Float32Array(env.cellCount), value: 0 });
 
 // Exhaust all legal replies, including moves on isolated cells, using only
@@ -20,7 +22,7 @@ function minimax(env) {
     return best;
 }
 
-for (const size of [7, 9, 11]) {
+for (const size of [7, 9, 11, 13]) {
     test(`${size}x${size} exact results and moves agree with exhaustive play`, async () => {
         let seed = size, checked = 0;
         for (let game = 0; game < 40; game++) {
@@ -59,4 +61,46 @@ test("PUCT reports the policy leader before search and refreshes it during exten
         return result;
     }, { ...profile, timeLimitMs: 0 }, 1.5);
     assert.deepEqual(late, { row: 4, col: 4, visits: 0, simulations: 0 });
+});
+
+test("13x13 sequential halving shares visits evenly and reports a legal fallback", async () => {
+    const env = replayMoves(13, []);
+    const reports = [];
+    const move = await chooseMove(env, flat, settings, 1.5, m => reports.push(m));
+    assert.deepEqual(reports.map(m => m.simulations), [0, 32, 64, 96, 128]);
+    assert.ok(reports.every(m => env.isLegalMove(m.row, m.col)));
+    assert.equal(move.visits, 30);
+    assert.equal(move.simulations, 128);
+    assert.equal(env.legalCount(), 169);
+
+    const late = await chooseMove(env, flat, { ...settings, timeLimitMs: 0 }, 1.5);
+    assert.equal(late.simulations, 0);
+    assert.ok(env.isLegalMove(late.row, late.col));
+});
+
+test("13x13 white can only draw at A2, then both colors have independent cells", async () => {
+    const actions = [
+        84, 98, 70, 109, 59, 82, 86, 120, 48, 93, 75, 19, 149, 55, 113, 115, 53, 131, 37,
+        34, 134, 63, 105, 125, 43, 140, 28, 167, 1, 26, 142, 23, 145, 78, 90, 8, 160, 151,
+        17, 156, 12, 3, 165, 45, 123, 137, 101, 39, 67, 168, 31, 116, 51, 117, 66, 5, 162,
+    ];
+    const env = replayMoves(13, actions.map((i, ply) => ({
+        row: Math.floor(i / 13), col: i % 13, player: 1 + ply % 2,
+    })));
+    const noNet = () => assert.fail("No inference needed in a solved position");
+    const move = await chooseMove(env, noNet, settings, 1.5);
+    assert.deepEqual(move, { row: 1, col: 0, value: 0, simulations: 0, visits: 0, exact: true });
+    const loss = env.clone();
+    loss.step({ row: 0, col: 10 });
+    assert.equal(solveEndgame(loss, Infinity).value, 1);
+
+    env.step(move);
+    env.step({ row: 12, col: 2 });
+    env.step({ row: 0, col: 10 });
+    assert.equal(candidates(env).length, 0);
+    assert.equal(settledValue(env), 0);
+    const tail = await chooseMove(env, noNet, settings, 1.5);
+    assert.ok(tail.exact && env.isLegalMove(tail.row, tail.col));
+    while (!env.gameOver) env.step(env.legalMoves()[0]);
+    assert.equal(env.winner, 0);
 });
