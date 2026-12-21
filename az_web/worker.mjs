@@ -1,6 +1,6 @@
 import { replayMoves } from "../mcts/chess-engine.js";
 import { createEvaluator } from "./inference.mjs";
-import { chooseMove } from "./search.mjs";
+import { chooseMove } from "./search.mjs?v=pruned";
 
 const manifestUrl = new URL("./models/manifest.json", import.meta.url);
 let manifest;
@@ -17,7 +17,9 @@ async function loadModel(size) {
     const model = manifest.models[size];
     if (!model || model.boardSize !== size) throw new Error(`当前没有 ${size}×${size} 模型`);
     if (loadedModel !== model.id) {
-        evaluate = await createEvaluator(new URL(model.path, manifestUrl).href);
+        const evaluator = await createEvaluator(new URL(model.path, manifestUrl).href);
+        await evaluator(replayMoves(size, []));
+        evaluate = evaluator;
         loadedModel = model.id;
     }
     return model;

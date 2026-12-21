@@ -87,3 +87,13 @@ MCTS源码来自 `b4bc15a1e31ca13c30b53dad43c45c8abc78638d:game/ai-engine.js`，
 - 每次续评的源码摘要和资源记录保存在独立的 `resume-*/` 目录。若棋谱最后一条写入不完整，残片也保存在这次续评目录。最终统计覆盖全部对局，续评的资源记录覆盖当次运行。
 
 测试：`.\.venv-az\Scripts\python.exe -m unittest discover -s evaluation/tests -v`。
+
+## 网页搜索版本对照
+
+`records/random-{7,9,11}.jsonl` 保留原 PR #3 含 860 ms 搜索时限的历史换色对照棋谱，可用以下命令核对胜和负；取消限时后的搜索需另行评测：
+
+```sh
+python -m evaluation.report
+```
+
+安装 NumPy 后，可用 `python -m evaluation.regression 7 --pairs 1` 运行小规模对照。默认固定原实验的旧版基线 `29cd420`、开局种子；用 `--output` 指定新的本地实验目录，勿将临时输出入库。

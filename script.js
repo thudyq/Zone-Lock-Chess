@@ -959,7 +959,7 @@ function prepareAlphaZeroIfNeeded() {
 async function prepareAlphaZero() {
     if (aiModel?.size === boardSize) return aiModel.loading;
     if (aiModel) disposeAiModel();
-    const model = { size: boardSize, ready: false, worker: new Worker("./az_web/worker.mjs?v=prepare-1", { type: "module" }) };
+    const model = { size: boardSize, ready: false, worker: new Worker("./az_web/worker.mjs?v=pruned", { type: "module" }) };
     aiModel = model;
     model.loading = sendAiWorkerRequest(model, { type: "prepare", boardSize }).then(() => {
         if (aiModel !== model) return;
@@ -991,9 +991,11 @@ function sendAiWorkerRequest(model, payload) {
     const requestId = ++aiRequestId;
     const gameId = aiGameId;
     return new Promise((resolve, reject) => {
-        const timeout = setTimeout(() => {
-            fail(new Error(payload.type === "prepare" ? "模型加载超时" : "AI 搜索超时"));
-        }, 60000);
+        // Loading has no fixed deadline; changing mode or board cancels it.
+        // Preserve the original 60-second error guard for an actual search.
+        const timeout = payload.type === "choose"
+            ? setTimeout(() => fail(new Error("AI 搜索超时")), 60000)
+            : null;
 
         const cleanup = () => {
             clearTimeout(timeout);
@@ -1050,7 +1052,10 @@ async function makeAiMove() {
                 bestMove = getRandomMove(legalMoves);
                 break;
             case DIFFICULTY_ALPHAZERO:
-                bestMove = await requestWorkerMove();
+                // 各尺寸模型空盘均首选天元，首手不用等待预载。
+                bestMove = aiColor === PLAYER_BLACK && moveHistory.length === 0
+                    ? { row: (boardSize - 1) / 2, col: (boardSize - 1) / 2 }
+                    : await requestWorkerMove();
                 break;
             case DIFFICULTY_MEDIUM:
             default:
