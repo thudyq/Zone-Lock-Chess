@@ -4,6 +4,8 @@ Start `node server.js`, open the local page over HTTP, and select Human vs AI an
 
 Selecting AlphaZero starts a background download and a warm-up evaluation for the selected board size. Black plays a fixed opening move immediately. White can load while the player considers the opening. A new game on the same board can reuse the ready Worker.
 
+The status line reports runtime download, model download and initialization separately. A 30-second period without progress offers a retry without cancelling the download. Actual loading errors also offer a retry without changing the current game. The download counts decoded bytes, so percentages work with compressed HTTP responses as well.
+
 ## Search on all board sizes
 
 The Worker removes moves whose blocked targets are a strict subset of another move's targets. It tries an exact win/draw/loss search for up to 180 ms when each side has at most 32 legal cells that can still block the opponent. Isolated cells count towards the final balance. Once no moves can block anything, the remaining moves can be played in any legal order.
@@ -24,7 +26,15 @@ The exported model takes the same six planes as the other sizes. Its adapter rec
 
 Keep the three `ort*.mjs`/`.wasm` assets at their existing relative paths. Each board size downloads only its own weights. The runtime comes from the pinned npm tarball. `LICENSE` and `ThirdPartyNotices.txt` come from the matching upstream `v1.23.2` tag.
 
+The runtime URL version and decoded WASM size in `inference.mjs` must be updated together with the vendored runtime and the cache policy in `server.js`. Model URLs use the manifest's ONNX SHA-256 as their version. The self-hosted server caches these versioned assets for one year; static hosts control their own compression and caching headers.
+
 ## Export and verify
+
+Run the web and server regression tests with:
+
+```sh
+node --test server.test.js az_web/search.test.mjs az_web/download.test.mjs az_web/loading-ui.test.cjs
+```
 
 The included ONNX assets are ready to play. To rebuild the 7×7 through 11×11 models, run the following commands from the repository root with the local training environment and three trusted checkpoints. Exporting a subset preserves the other entries in the manifest. Optional fixtures stay in the local experiment directory.
 

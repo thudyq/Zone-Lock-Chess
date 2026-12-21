@@ -37,6 +37,18 @@ curl -fsS -H 'Host: chess.example.com' -H 'X-Real-IP: 127.0.0.1' http://127.0.0.
 5. 将 chess-limits.conf 安装到 `/etc/nginx/conf.d/`，将 chess-location.conf 安装到 `/etc/nginx/snippets/`。只在 目标站点的 HTTPS server 块加入 `include /etc/nginx/snippets/chess-location.conf;`。保留 proxy_pass 末尾斜杠以去掉 /chess/ 前缀。此模板假设 Nginx 直接接收玩家连接。
 6. 执行 `nginx -t`，仅成功后执行 `systemctl reload nginx`。验证 /chess 跳转、/chess/ 首页、/chess/health、双浏览器联机及 AI 模型加载。复查原站首页、HTTPS、原站服务 和日志。全部通过后执行 `systemctl enable zone-lock-chess`。
 
+## AlphaZero 静态资源
+
+部署片段为 WASM 和 ONNX 响应启用 Gzip，不改变资源原始内容。Node 对带正确版本参数的运行时和模型资源设置一年缓存；网页、模型清单及其他无版本资源仍要求重新验证。
+
+安装后用实际 GET 请求检查压缩与缓存响应头（将示例域名替换成实际部署域名）：
+
+```sh
+curl -fsS --compressed -D - -o /dev/null 'https://chess.example.com/chess/az_web/runtime/ort-wasm-simd-threaded.wasm?v=1.23.2'
+```
+
+应看到 `Content-Encoding: gzip`、`Vary: Accept-Encoding` 和长期 `Cache-Control`。若站点已启用其他压缩层，实际编码可能不同。GitHub Pages 的响应头由托管平台控制，此 Nginx 配置对其不生效。
+
 ## 回退
 
 首次上线失败时，先撤销此次新增的 include 及限速配置，检查与备份的差异，保留其他人的并发修改。通过 `nginx -t` 后重载，确认原站正常，再执行 `systemctl disable --now zone-lock-chess`。若只更新游戏版本，将 current 切回上次发布目录并重启游戏服务。重启会清空内存房间。

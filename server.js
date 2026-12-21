@@ -267,7 +267,7 @@ function handleGame(rooms, route, body, authorization, now) {
 const assets = new Map([
     "index.html", "script.js", "rules.js", "style.css", "mcts/chess-engine.js",
     "alphazero/vendor/chess-engine.mjs", "az_web/worker.mjs", "az_web/inference.mjs",
-    "az_web/search.mjs", "az_web/endgame.mjs", "az_web/models/manifest.json", "az_web/runtime/ort.wasm.min.mjs",
+    "az_web/search.mjs", "az_web/endgame.mjs", "az_web/download.mjs", "az_web/models/manifest.json", "az_web/runtime/ort.wasm.min.mjs",
     "az_web/runtime/ort-wasm-simd-threaded.mjs", "az_web/runtime/ort-wasm-simd-threaded.wasm",
     "az_web/runtime/LICENSE", "az_web/runtime/ThirdPartyNotices.txt",
     ...Object.values(require("./az_web/models/manifest.json").models).map(model => {
@@ -281,6 +281,8 @@ const mime = {
     ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "text/javascript",
     ".mjs": "text/javascript", ".json": "application/json", ".wasm": "application/wasm"
 };
+const modelVersions = new Map(Object.values(require("./az_web/models/manifest.json").models)
+    .map(model => ["/az_web/models/" + model.path, "?v=" + model.sha256]));
 
 function json(res, status, value) {
     res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
@@ -359,7 +361,12 @@ function createServer({ clock = Date.now, origin = process.env.PUBLIC_ORIGIN, pr
             const file = assets.get(route);
             if (file) {
                 res.setHeader("Content-Type", mime[path.extname(file)] || "application/octet-stream");
-                res.setHeader("Cache-Control", "no-cache");
+                const immutableModel = modelVersions.has(route) && url.search === modelVersions.get(route);
+                const versionedRuntime = route.startsWith("/az_web/runtime/ort") &&
+                    url.search === "?v=1.23.2";
+                res.setHeader("Cache-Control", immutableModel || versionedRuntime
+                    ? "public, max-age=31536000, immutable" : "no-cache");
+                res.setHeader("Content-Length", (await fs.promises.stat(file)).size);
                 await pipeline(fs.createReadStream(file), res);
                 return;
             }

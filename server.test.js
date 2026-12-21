@@ -112,17 +112,38 @@ test("finish a game and vote for a rematch", async t => {
 test("public files include AI dependencies and exclude development files", async t => {
     const { base, request } = await setup(t);
     for (const path of ["/", "/rules.js", "/az_web/worker.mjs", "/mcts/chess-engine.js",
-        "/alphazero/vendor/chess-engine.mjs", "/az_web/endgame.mjs", "/az_web/models/manifest.json"]) {
+        "/alphazero/vendor/chess-engine.mjs", "/az_web/endgame.mjs", "/az_web/download.mjs", "/az_web/models/manifest.json"]) {
         const res = await fetch(base + path);
         assert.equal(res.status, 200);
         await res.text();
     }
     const model = require("./az_web/models/manifest.json").models[13];
-    const weights = await fetch(base + "/az_web/models/" + model.path);
+    const weights = await fetch(base + "/az_web/models/" + model.path + "?v=" + model.sha256);
     assert.equal(weights.status, 200);
+    assert.equal(weights.headers.get("cache-control"), "public, max-age=31536000, immutable");
+    assert.equal(Number(weights.headers.get("content-length")), model.bytes);
     assert.equal((await weights.arrayBuffer()).byteLength, model.bytes);
     for (const path of ["/server.js", "/README.md", "/az_web/check.mjs"]) {
         await request(path, undefined, null, 404);
+    }
+});
+
+test("only versioned AI assets receive long-lived caching", async t => {
+    const { base } = await setup(t);
+    const model = require("./az_web/models/manifest.json").models[7];
+    for (const [path, cache] of [
+        ["/", "no-cache"],
+        ["/az_web/models/manifest.json", "no-cache"],
+        ["/az_web/models/" + model.path, "no-cache"],
+        ["/az_web/models/" + model.path + "?v=other", "no-cache"],
+        ["/az_web/runtime/ort.wasm.min.mjs", "no-cache"],
+        ["/az_web/runtime/ort.wasm.min.mjs?v=1.23.2", "public, max-age=31536000, immutable"],
+        ["/az_web/runtime/ort.wasm.min.mjs?v=other", "no-cache"]
+    ]) {
+        const response = await fetch(base + path);
+        assert.equal(response.status, 200);
+        assert.equal(response.headers.get("cache-control"), cache);
+        await response.arrayBuffer();
     }
 });
 

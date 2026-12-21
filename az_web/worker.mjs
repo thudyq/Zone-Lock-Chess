@@ -1,14 +1,17 @@
 import { replayMoves } from "../mcts/chess-engine.js";
-import { createEvaluator } from "./inference.mjs";
+import { createEvaluator, runtimeAsset, setRuntimeBinary } from "./inference.mjs?v=loading-1";
+import { downloadAsset } from "./download.mjs?v=loading-1";
 import { chooseMove } from "./search.mjs?v=board13";
 
 const manifestUrl = new URL("./models/manifest.json", import.meta.url);
 let manifest;
 let loadedModel;
 let evaluate;
+let runtimeDownloaded = false;
 
-async function loadModel(size) {
+async function loadModel(size, report) {
     if (!manifest) {
+        report("manifest");
         const response = await fetch(manifestUrl, { cache: "no-cache" });
         if (!response.ok) throw new Error(`模型清单加载失败（HTTP ${response.status}）`);
         manifest = await response.json();
@@ -17,7 +20,18 @@ async function loadModel(size) {
     const model = manifest.models[size];
     if (!model || model.boardSize !== size) throw new Error(`当前没有 ${size}×${size} 模型`);
     if (loadedModel !== model.id) {
-        const evaluator = await createEvaluator(new URL(model.path, manifestUrl).href);
+        if (!runtimeDownloaded) {
+            const bytes = await downloadAsset(runtimeAsset.url, runtimeAsset.bytes,
+                (received, total) => report("runtime", received, total));
+            setRuntimeBinary(bytes);
+            runtimeDownloaded = true;
+        }
+        const modelUrl = new URL(model.path, manifestUrl);
+        modelUrl.searchParams.set("v", model.sha256);
+        const weights = await downloadAsset(modelUrl, model.bytes,
+            (received, total) => report("model", received, total));
+        report("initialize");
+        const evaluator = await createEvaluator(weights);
         await evaluator(replayMoves(size, []));
         evaluate = evaluator;
         loadedModel = model.id;
@@ -28,15 +42,18 @@ async function loadModel(size) {
 self.onmessage = async ({ data: message }) => {
     if (message?.type !== "choose" && message?.type !== "prepare") return;
     const { requestId, gameId, boardSize, moves, aiColor, profile } = message;
+    const report = (phase, received, total) => self.postMessage({
+        type: "progress", requestId, gameId, phase, received, total
+    });
     try {
         if (message.type === "prepare") {
-            await loadModel(boardSize);
+            await loadModel(boardSize, report);
             self.postMessage({ type: "ready", requestId, gameId });
             return;
         }
         const env = replayMoves(boardSize, moves);
         if (env.currentPlayer !== aiColor || env.gameOver) throw new Error("当前局面不可搜索");
-        const model = await loadModel(boardSize);
+        const model = await loadModel(boardSize, report);
         const settings = model.search[profile];
         if (!settings) throw new Error("当前棋盘不支持此搜索档位");
         const result = await chooseMove(env, evaluate, settings, model.cPuct);
