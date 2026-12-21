@@ -553,6 +553,8 @@ function loadSavedTheme() {
 function renderBoard(animateAutoFill = false) {
     document.documentElement.style.setProperty("--board-size", boardSize);
 
+    document.documentElement.classList.toggle("board-13", boardSize === 13);
+
     boardDiv.innerHTML = "";
     columnLabelsDiv.innerHTML = "";
     rowLabelsDiv.innerHTML = "";
@@ -959,7 +961,7 @@ function prepareAlphaZeroIfNeeded() {
 async function prepareAlphaZero() {
     if (aiModel?.size === boardSize) return aiModel.loading;
     if (aiModel) disposeAiModel();
-    const model = { size: boardSize, ready: false, worker: new Worker("./az_web/worker.mjs?v=pruned", { type: "module" }) };
+    const model = { size: boardSize, ready: false, worker: new Worker("./az_web/worker.mjs?v=board13", { type: "module" }) };
     aiModel = model;
     model.loading = sendAiWorkerRequest(model, { type: "prepare", boardSize }).then(() => {
         if (aiModel !== model) return;

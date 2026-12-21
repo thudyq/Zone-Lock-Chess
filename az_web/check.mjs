@@ -9,13 +9,15 @@ import { createEvaluator, encode } from "./inference.mjs";
 import { chooseMove } from "./search.mjs";
 import { candidates } from "./endgame.mjs";
 
-const [fixtureDirectory, modelDirectory = "az_web/models"] = process.argv.slice(2);
-if (!fixtureDirectory) throw new Error("Usage: node az_web/check.mjs FIXTURE_DIRECTORY [MODEL_DIRECTORY]");
+const [fixtureDirectory, modelDirectory = "az_web/models", ...sizes] = process.argv.slice(2);
+if (!fixtureDirectory) throw new Error("Usage: node az_web/check.mjs FIXTURE_DIRECTORY [MODEL_DIRECTORY] [SIZE ...]");
 const readJson = async path => JSON.parse(await readFile(path, "utf8"));
 const manifest = await readJson(resolve(modelDirectory, "manifest.json"));
 assert.equal(manifest.threshold, 2);
 
-for (const model of Object.values(manifest.models)) {
+for (const key of sizes.length ? sizes : Object.keys(manifest.models)) {
+    const model = manifest.models[key];
+    assert.ok(model, `Unknown board size: ${key}`);
     const size = model.boardSize;
     const weights = await readFile(resolve(modelDirectory, model.path));
     assert.equal(weights.length, model.bytes);
@@ -38,7 +40,7 @@ for (const model of Object.values(manifest.models)) {
     assert.ok(maxPolicyError < 2e-4, `${size}: policy error ${maxPolicyError}`);
     assert.ok(maxValueError < 2e-5, `${size}: value error ${maxValueError}`);
 
-    const probes = size === 11 ? records : records.slice(0, 2);
+    const probes = size >= 11 ? records : records.slice(0, 2);
     const searches = [];
     for (const [profile, settings] of Object.entries(model.search)) {
         for (const record of probes) {
