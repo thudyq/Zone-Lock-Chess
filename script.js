@@ -1221,7 +1221,6 @@ function enterReplayMode(record) {
     moveHistory = record.moves.map((move) => ({ ...move }));
 
     applyReplayIndex(0);
-    updateReplayControls();
 
     const playerColorDiv = document.getElementById("playerColorSelection");
     if (playerColorDiv) playerColorDiv.style.display = "none";
@@ -1237,7 +1236,6 @@ function exitReplayMode() {
     stopReplayTimer();
 
     applyReplayIndex(moveHistory.length);
-    updateReplayControls();
     updateModeSpecificUI();
 }
 
@@ -1255,6 +1253,7 @@ function applyReplayIndex(index) {
     updateTurnText();
     updateEvaluation(position.gameOver);
     updateHistoryList();
+    updateReplayControls();
 }
 
 function replayFirst() {
