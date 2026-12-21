@@ -1,6 +1,6 @@
 import { replayMoves } from "../mcts/chess-engine.js";
 import { createEvaluator } from "./inference.mjs";
-import { chooseMove } from "./search.mjs?v=pruned";
+import { chooseMove } from "./search.mjs?v=board13";
 
 const manifestUrl = new URL("./models/manifest.json", import.meta.url);
 let manifest;
