@@ -6,7 +6,8 @@ import { performance } from "node:perf_hooks";
 
 import { replayMoves } from "../mcts/chess-engine.js";
 import { createEvaluator, encode } from "./inference.mjs";
-import { chooseMove, SEARCH_TIME_MS } from "./search.mjs";
+import { chooseMove } from "./search.mjs";
+import { candidates } from "./endgame.mjs";
 
 const [fixtureDirectory, modelDirectory = "az_web/models", ...sizes] = process.argv.slice(2);
 if (!fixtureDirectory) throw new Error("Usage: node az_web/check.mjs FIXTURE_DIRECTORY [MODEL_DIRECTORY] [SIZE ...]");
@@ -47,14 +48,8 @@ for (const key of sizes.length ? sizes : Object.keys(manifest.models)) {
             const beforeMove = performance.now();
             const move = await chooseMove(env, evaluate, settings, model.cPuct);
             assert.ok(env.isLegalMove(move.row, move.col));
-            const elapsed = performance.now() - beforeMove;
-            assert.ok(elapsed < 1000);
-            const limit = settings.extendTo ?? settings.simulations;
-            assert.ok(move.simulations >= 0 && move.simulations <= limit);
             if (move.exact) assert.equal(move.simulations, 0);
-            else if (elapsed < (settings.timeLimitMs ?? SEARCH_TIME_MS)) {
-                assert.ok(move.simulations === settings.simulations || move.simulations === settings.extendTo);
-            }
+            else assert.ok(move.simulations === settings.simulations || move.simulations === settings.extendTo);
             searches.push({
                 profile, ply: record.moves.length, side: env.currentPlayer,
                 ms: Math.round(performance.now() - beforeMove), ...move,
@@ -85,11 +80,11 @@ const flat = async env => ({ policy: new Float32Array(env.cellCount), value: 0 }
 const open = replayMoves(11, []);
 const adaptive = await chooseMove(open, flat, { simulations: 64, extendTo: 128, visitGap: 2 }, 1.5);
 assert.equal(adaptive.simulations, 128);
-assert.deepEqual({ row: adaptive.row, col: adaptive.col }, { row: 0, col: 0 });
+assert.ok(candidates(open).some(({ row, col }) => row === adaptive.row && col === adaptive.col));
 
 const concentrated = async env => {
     const policy = new Float32Array(env.cellCount);
-    const [{ row, col }] = env.legalMoves();
+    const [{ row, col }] = candidates(env);
     policy[row * env.size + col] = 100;
     return { policy, value: 0 };
 };

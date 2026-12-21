@@ -8,7 +8,7 @@ Selecting AlphaZero starts a background download and a warm-up evaluation for th
 
 The Worker removes moves whose blocked targets are a strict subset of another move's targets. It tries an exact win/draw/loss search for up to 180 ms when each side has at most 32 legal cells that can still block the opponent. Isolated cells count towards the final balance. Once no moves can block anything, the remaining moves can be played in any legal order.
 
-All sizes target one second per move after initialization. The 860 ms search budget includes the proof attempt. The Worker reports the policy leader first, then updates the candidate every 16 simulations on the three smaller boards and after each elimination round on 13×13. If a WASM call stalls, the page uses the last candidate after 930 ms, falling back to the ordinary AI if necessary.
+If the exact solver does not settle the position, PUCT completes the configured simulation budget without a short wall-clock limit. Model preparation has no fixed deadline. The existing 60-second search error guard is unchanged; an error does not play a move or silently switch difficulties.
 
 ## 13×13 model
 
@@ -32,6 +32,13 @@ The included ONNX assets are ready to play. To rebuild the 7×7 through 11×11 m
 .\.venv-az\Scripts\python.exe -m pip install onnx==1.20.1
 .\.venv-az\Scripts\python.exe -B -m az_web.export_models --fixtures experiments/alphazero/web-release/fixtures
 node az_web/check.mjs experiments/alphazero/web-release/fixtures az_web/models 7 9 11
+```
+
+To rebuild the 13×13 model from the included release weights and verify it:
+
+```powershell
+.\.venv-az\Scripts\python.exe -B -m az_web.export_models --size 13 --swing-checkpoint zlc13/avg8.pt --fixtures experiments/alphazero/web-release/fixtures
+node az_web/check.mjs experiments/alphazero/web-release/fixtures az_web/models 13
 ```
 
 The check compares the six input planes, legal actions, policy logits and value predictions with PyTorch. It also checks model digests, returned move legality, and fixed and adaptive search budgets with the same WASM runtime used in the browser.
