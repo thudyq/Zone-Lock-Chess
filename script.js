@@ -1104,15 +1104,16 @@ function findBestMove(moves, player) {
 function evaluateMove(row, col, player) {
     const opponent = getOpponent(player);
     board[row][col] = player;
-    const aiMoves = getLegalMoves(player).length;
-    const playerMoves = getLegalMoves(opponent).length;
+    const aiMoves = countLegalMoves(player);
+    const playerMoves = countLegalMoves(opponent);
     board[row][col] = 0;
 
     const mobilityScore = aiMoves - playerMoves;
     const centerScore = getCenterScore(row, col);
     const groupScore = getGroupScore(row, col, player);
 
-    return WEIGHT_MOBILITY * mobilityScore + WEIGHT_CENTER * centerScore + WEIGHT_GROUP * groupScore;
+    // 先比较封点数，距离和聚集程度只用于破同分。
+    return WEIGHT_MOBILITY * mobilityScore + (WEIGHT_CENTER * centerScore + WEIGHT_GROUP * groupScore) / boardSize;
 }
 
 function getCenterScore(row, col) {
