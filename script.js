@@ -14,7 +14,6 @@ const NEIGHBOR_DIRECTIONS = [
 ];
 
 const AI_DELAY_MS = 300;
-const AI_WATCHDOG_MS = 930; // 预留主线程落子和渲染时间
 
 const WEIGHT_MOBILITY = 2.0;
 const WEIGHT_CENTER = 0.8;
@@ -960,7 +959,7 @@ function prepareAlphaZeroIfNeeded() {
 async function prepareAlphaZero() {
     if (aiModel?.size === boardSize) return aiModel.loading;
     if (aiModel) disposeAiModel();
-    const model = { size: boardSize, ready: false, worker: new Worker("./az_web/worker.mjs?v=timed", { type: "module" }) };
+    const model = { size: boardSize, ready: false, worker: new Worker("./az_web/worker.mjs?v=pruned", { type: "module" }) };
     aiModel = model;
     model.loading = sendAiWorkerRequest(model, { type: "prepare", boardSize }).then(() => {
         if (aiModel !== model) return;
@@ -992,18 +991,11 @@ function sendAiWorkerRequest(model, payload) {
     const requestId = ++aiRequestId;
     const gameId = aiGameId;
     return new Promise((resolve, reject) => {
-        const timed = payload.type === "choose";
-        let candidate = null;
-        const timeout = setTimeout(() => {
-            if (timed && gameId === aiGameId && model === aiModel) {
-                // An unusually slow WASM call cannot be interrupted inside the Worker.
-                cleanup();
-                disposeAiModel();
-                resolve(candidate || findBestMove(getLegalMoves(aiColor), aiColor));
-                return;
-            }
-            fail(new Error(payload.type === "prepare" ? "模型加载超时" : "AI 搜索超时"));
-        }, timed ? AI_WATCHDOG_MS : 60000);
+        // Loading has no fixed deadline; changing mode or board cancels it.
+        // Preserve the original 60-second error guard for an actual search.
+        const timeout = payload.type === "choose"
+            ? setTimeout(() => fail(new Error("AI 搜索超时")), 60000)
+            : null;
 
         const cleanup = () => {
             clearTimeout(timeout);
@@ -1014,10 +1006,6 @@ function sendAiWorkerRequest(model, payload) {
         const onMessage = event => {
             const message = event.data;
             if (!message || message.requestId !== requestId || message.gameId !== gameId) return;
-            if (message.type === "candidate") {
-                candidate = message;
-                return;
-            }
             cleanup();
             if (message.type === "error") reject(new Error(message.error));
             else resolve(message);

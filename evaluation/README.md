@@ -90,7 +90,7 @@ MCTS源码来自 `b4bc15a1e31ca13c30b53dad43c45c8abc78638d:game/ai-engine.js`，
 
 ## 网页搜索版本对照
 
-`records/random-{7,9,11}.jsonl` 保留原 PR #3 的换色对照棋谱，可用以下命令核对胜和负：
+`records/random-{7,9,11}.jsonl` 保留原 PR #3 含 860 ms 搜索时限的历史换色对照棋谱，可用以下命令核对胜和负；取消限时后的搜索需另行评测：
 
 ```sh
 python -m evaluation.report

@@ -8,7 +8,7 @@ Selecting AlphaZero starts a background download and a warm-up evaluation for th
 
 The Worker removes moves whose blocked targets are a strict subset of another move's targets. It tries an exact win/draw/loss search for up to 180 ms when each side has at most 32 legal cells that can still block the opponent. Isolated cells count towards the final balance. Once no moves can block anything, the remaining moves can be played in any legal order.
 
-All sizes target one second per move after initialization. The 860 ms search budget includes the proof attempt. The Worker reports the policy leader first, then updates the candidate every 16 simulations. If a WASM call stalls, the page uses the last candidate after 930 ms, falling back to the ordinary AI if necessary.
+If the exact solver does not settle the position, PUCT completes the configured simulation budget without a short wall-clock limit. Model preparation has no fixed deadline. The existing 60-second search error guard is unchanged; an error does not play a move or silently switch difficulties.
 
 ## Static assets
 

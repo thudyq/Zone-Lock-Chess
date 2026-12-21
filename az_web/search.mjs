@@ -1,7 +1,5 @@
 import { candidates, settledValue, solveEndgame } from "./endgame.mjs";
 
-export const SEARCH_TIME_MS = 860;
-
 function makeNode(prior = 1, move = null, env = null) {
     return { env, move, prior, visits: 0, valueSum: 0, children: null };
 }
@@ -40,11 +38,9 @@ function leaders(root) {
     return [ranked[0], ranked[1]];
 }
 
-export async function chooseMove(env, evaluate, settings, cPuct, report) {
+export async function chooseMove(env, evaluate, settings, cPuct) {
     if (env.gameOver) throw new Error("棋局已结束");
-    const start = performance.now();
-    const deadline = start + (settings.timeLimitMs ?? SEARCH_TIME_MS);
-    const proof = solveEndgame(env, Math.min(start + 180, deadline));
+    const proof = solveEndgame(env, performance.now() + 180);
     if (proof) return { ...proof, simulations: 0, visits: 0, exact: true };
     const root = makeNode(1, null, env);
     await expand(root, evaluate);
@@ -73,20 +69,9 @@ export async function chooseMove(env, evaluate, settings, cPuct, report) {
         }
     }
 
-    const policyBest = root.children.reduce((a, b) => a.prior >= b.prior ? a : b);
-    function result(partial = true) {
-        const [best] = leaders(root);
-        // A partial pass may leave every explored move tied at one visit.
-        const choice = partial && best.visits <= 1 ? policyBest : best;
-        return { ...choice.move, simulations: root.visits, visits: choice.visits };
-    }
     async function runUntil(limit) {
-        while (root.visits < limit && performance.now() < deadline) {
-            await simulate();
-            if (root.visits % 16 === 0) report?.(result());
-        }
+        while (root.visits < limit) await simulate();
     }
-    report?.(result());
     await runUntil(settings.simulations);
     const [first, second] = leaders(root);
     const eligiblePlayer = settings.extendForPlayer == null || env.currentPlayer === settings.extendForPlayer;
@@ -94,5 +79,6 @@ export async function chooseMove(env, evaluate, settings, cPuct, report) {
     const closeLeaders = settings.visitGap != null && second && first.visits - second.visits <= settings.visitGap;
     const extend = settings.extendTo && eligiblePlayer && (lowLeaderVisits || closeLeaders);
     if (extend) await runUntil(settings.extendTo);
-    return result(root.visits < (extend ? settings.extendTo : settings.simulations));
+    const [choice] = leaders(root);
+    return { ...choice.move, simulations: root.visits, visits: choice.visits };
 }

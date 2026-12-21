@@ -7,6 +7,7 @@ import { performance } from "node:perf_hooks";
 import { replayMoves } from "../mcts/chess-engine.js";
 import { createEvaluator, encode } from "./inference.mjs";
 import { chooseMove } from "./search.mjs";
+import { candidates } from "./endgame.mjs";
 
 const [fixtureDirectory, modelDirectory = "az_web/models"] = process.argv.slice(2);
 if (!fixtureDirectory) throw new Error("Usage: node az_web/check.mjs FIXTURE_DIRECTORY [MODEL_DIRECTORY]");
@@ -45,7 +46,8 @@ for (const model of Object.values(manifest.models)) {
             const beforeMove = performance.now();
             const move = await chooseMove(env, evaluate, settings, model.cPuct);
             assert.ok(env.isLegalMove(move.row, move.col));
-            assert.ok(move.simulations === settings.simulations || move.simulations === settings.extendTo);
+            if (move.exact) assert.equal(move.simulations, 0);
+            else assert.ok(move.simulations === settings.simulations || move.simulations === settings.extendTo);
             searches.push({
                 profile, ply: record.moves.length, side: env.currentPlayer,
                 ms: Math.round(performance.now() - beforeMove), ...move,
@@ -76,11 +78,11 @@ const flat = async env => ({ policy: new Float32Array(env.cellCount), value: 0 }
 const open = replayMoves(11, []);
 const adaptive = await chooseMove(open, flat, { simulations: 64, extendTo: 128, visitGap: 2 }, 1.5);
 assert.equal(adaptive.simulations, 128);
-assert.deepEqual({ row: adaptive.row, col: adaptive.col }, { row: 0, col: 0 });
+assert.ok(candidates(open).some(({ row, col }) => row === adaptive.row && col === adaptive.col));
 
 const concentrated = async env => {
     const policy = new Float32Array(env.cellCount);
-    const [{ row, col }] = env.legalMoves();
+    const [{ row, col }] = candidates(env);
     policy[row * env.size + col] = 100;
     return { policy, value: 0 };
 };

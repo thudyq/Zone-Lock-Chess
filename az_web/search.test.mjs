@@ -45,18 +45,25 @@ for (const size of [7, 9, 11]) {
     });
 }
 
-test("PUCT reports the policy leader before search and refreshes it during extensions", async () => {
+test("PUCT completes fixed and adaptive budgets", async () => {
     const env = replayMoves(9, []);
-    const reports = [];
+    const fixed = await chooseMove(env, flat, { simulations: 64 }, 1.5);
+    assert.equal(fixed.simulations, 64);
+    assert.ok(env.isLegalMove(fixed.row, fixed.col));
     const profile = { simulations: 64, extendTo: 128, visitGap: 2 };
-    const move = await chooseMove(env, flat, profile, 1.5, m => reports.push(m));
+    const move = await chooseMove(env, flat, profile, 1.5);
     assert.equal(move.simulations, 128);
-    assert.deepEqual(reports.map(m => m.simulations), [0, 16, 32, 48, 64, 80, 96, 112, 128]);
-    assert.ok(reports.every(m => env.isLegalMove(m.row, m.col)));
-    const late = await chooseMove(env, async s => {
-        const result = await flat(s);
-        result.policy[40] = 10;
-        return result;
-    }, { ...profile, timeLimitMs: 0 }, 1.5);
-    assert.deepEqual(late, { row: 4, col: 4, visits: 0, simulations: 0 });
+    assert.ok(env.isLegalMove(move.row, move.col));
+});
+
+test("slow inference does not truncate the simulation budget", async () => {
+    const env = replayMoves(9, []);
+    let calls = 0;
+    const slow = async s => {
+        if (++calls === 1) await new Promise(resolve => setTimeout(resolve, 900));
+        return flat(s);
+    };
+    const move = await chooseMove(env, slow, { simulations: 64 }, 1.5);
+    assert.equal(move.simulations, 64);
+    assert.ok(env.isLegalMove(move.row, move.col));
 });
