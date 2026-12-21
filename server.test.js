@@ -92,7 +92,7 @@ test("finish a game and vote for a rematch", async t => {
 test("public files include AI dependencies and exclude development files", async t => {
     const { base, request } = await setup(t);
     for (const path of ["/", "/rules.js", "/az_web/worker.mjs", "/mcts/chess-engine.js",
-        "/alphazero/vendor/chess-engine.mjs", "/az_web/models/manifest.json"]) {
+        "/alphazero/vendor/chess-engine.mjs", "/az_web/endgame.mjs", "/az_web/models/manifest.json"]) {
         const res = await fetch(base + path);
         assert.equal(res.status, 200);
         await res.text();
