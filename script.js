@@ -273,6 +273,31 @@ playAgainBtn.addEventListener("click", () => {
 document.getElementById("closeResultBtn").addEventListener("click", () => {
     overlay.classList.add("hidden");
 });
+// Move the same rules content between the desktop panel and the narrow-screen dialog.
+const rulesDialog = document.getElementById("rulesDialog");
+const rulesContent = document.getElementById("rulesContent");
+const rulesDialogBody = document.getElementById("rulesDialogBody");
+const infoPanel = document.getElementById("infoPanel");
+
+document.getElementById("rulesBtn").addEventListener("click", () => {
+    if (rulesDialog.open) return;
+    rulesDialogBody.appendChild(rulesContent);
+    rulesDialog.showModal();
+    rulesDialogBody.scrollTop = 0;
+});
+document.getElementById("closeRulesBtn").addEventListener("click", () => {
+    rulesDialog.close();
+});
+rulesDialog.addEventListener("close", () => {
+    if (!rulesDialog.open) infoPanel.appendChild(rulesContent);
+});
+// The native dialog also closes with Escape and prevents interaction behind it.
+if (typeof matchMedia === "function") {
+    matchMedia("(max-width: 900px)").addEventListener("change", (event) => {
+        if (!event.matches && rulesDialog.open) rulesDialog.close();
+    });
+}
+
 exportResultBtn.addEventListener("click", exportRecord);
 themeToggle.addEventListener("click", toggleTheme);
 
@@ -552,10 +577,31 @@ function loadSavedTheme() {
 }
 
 // ==================== 棋盘渲染 ====================
+// Choose the widest layout that fits the preferred board without shrinking it.
+function selectPageLayout(availableWidth, boardWidth, sideWidth, infoWidth, gap, showRules) {
+    const playWidth = boardWidth + sideWidth + gap;
+    if (showRules && availableWidth >= Math.ceil(playWidth + infoWidth + gap)) return "three";
+    if (availableWidth >= Math.ceil(playWidth)) return "two";
+    return "one";
+}
+
+function updatePageLayout() {
+    const mainArea = document.getElementById("mainArea");
+    const boardContainer = document.getElementById("boardContainer");
+    const style = getComputedStyle(mainArea);
+    const layout = selectPageLayout(
+        document.body.getBoundingClientRect().width,
+        boardContainer.getBoundingClientRect().width,
+        parseFloat(style.getPropertyValue("--side-width")),
+        parseFloat(style.getPropertyValue("--info-width")),
+        parseFloat(style.columnGap),
+        getComputedStyle(infoPanel).display !== "none"
+    );
+    if (mainArea.dataset.layout !== layout) mainArea.dataset.layout = layout;
+}
+
 function renderBoard(animateAutoFill = false) {
     document.documentElement.style.setProperty("--board-size", boardSize);
-
-    document.documentElement.classList.toggle("board-13", boardSize === 13);
 
     boardDiv.innerHTML = "";
     columnLabelsDiv.innerHTML = "";
@@ -563,8 +609,6 @@ function renderBoard(animateAutoFill = false) {
 
     renderColumnLabels();
     renderRowLabels();
-
-    boardDiv.style.gridTemplateColumns = `repeat(${boardSize}, var(--cell-size))`;
 
     const playedMoves = isReplayMode ? moveHistory.slice(0, replayIndex) : moveHistory;
     const playedCells = new Set(playedMoves.map(({ row, col }) => row * boardSize + col));
@@ -576,13 +620,6 @@ function renderBoard(animateAutoFill = false) {
         }
     }
     lastPlacedPosition = null;
-    setTimeout(() => {
-        const firstCell = document.querySelector(".cell");
-        if (firstCell) {
-            const cellWidth = firstCell.offsetWidth;
-            document.documentElement.style.setProperty("--cell-font-size", cellWidth * 0.3 + "px");
-        }
-    }, 20);
 }
 
 function renderColumnLabels() {
@@ -2340,4 +2377,15 @@ if (chooseWhiteBtn) {
 loadSavedTheme();
 if (!loadGameState()) {
     initializeGame();
+}
+
+// Observe width changes (including scrollbar changes and different board sizes).
+if (typeof window !== "undefined") {
+    updatePageLayout();
+    window.addEventListener("resize", updatePageLayout);
+    if (typeof ResizeObserver !== "undefined") {
+        const layoutObserver = new ResizeObserver(updatePageLayout);
+        layoutObserver.observe(document.body);
+        layoutObserver.observe(document.getElementById("boardContainer"));
+    }
 }

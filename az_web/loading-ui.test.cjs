@@ -10,12 +10,27 @@ function setup() {
         constructor(value = "") {
             this.value = value;
             this.listeners = {};
+            this.dataset = {};
             this.classList = { add() {}, remove() {}, toggle() {}, contains() { return false; } };
-            this.style = { setProperty() {} };
+            this.style = { setProperty(name, value) { this[name] = String(value); } };
+            this.children = [];
         }
         addEventListener(type, fn) { this.listeners[type] = fn; }
         click() { this.listeners.click?.(); }
-        appendChild() {}
+        set innerHTML(value) { this.children = []; }
+        appendChild(child) {
+            if (child.parentNode) {
+                const siblings = child.parentNode.children;
+                siblings.splice(siblings.indexOf(child), 1);
+            }
+            this.children.push(child);
+            child.parentNode = this;
+        }
+        showModal() { this.open = true; }
+        close() {
+            this.open = false;
+            this.listeners.close?.();
+        }
         querySelector() { return null; }
         scrollTo() {}
     }
@@ -34,8 +49,10 @@ function setup() {
     }
     const timers = new Map();
     let id = 0;
+    const mediaQuery = { addEventListener(type, fn) { this[type] = fn; } };
     const context = vm.createContext({
         ZoneLockRules: require("../rules.js"), Worker,
+        matchMedia: () => mediaQuery,
         document: {
             body: new Element(), documentElement: new Element(), createElement: () => new Element(), querySelector: () => null,
             getElementById(key) {
@@ -52,7 +69,7 @@ function setup() {
     run(fs.readFileSync(path.join(__dirname, "../script.js"), "utf8"));
     run("gameModeSelect.value='ai'; aiDifficultySelect.value='alphazero'; initializeGame()");
     return {
-        run, workers,
+        run, workers, mediaQuery,
         fireTimers(delay) {
             for (const [key, timer] of [...timers]) if (timer.delay === delay) {
                 timers.delete(key);
@@ -62,6 +79,82 @@ function setup() {
     };
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
+
+test("page layout changes only when the full board and fixed-width panels fit", () => {
+    const { run } = setup();
+    const cases = [
+        [951, 600, 332, 280, 20, true, "one"],
+        [952, 600, 332, 280, 20, true, "two"],
+        [1251, 600, 332, 280, 20, true, "two"],
+        [1252, 600, 332, 280, 20, true, "three"],
+        [1252, 600, 332, 280, 20, false, "two"],
+        [822, 470, 332, 280, 20, false, "two"],
+        [821, 470, 332, 280, 20, false, "one"],
+        [374, 374, 332, 280, 12, false, "one"],
+        [952, 600.2, 332, 280, 20, true, "one"]
+    ];
+    for (const [width, board, side, info, gap, showRules, expected] of cases) {
+        assert.equal(run(`selectPageLayout(${width}, ${board}, ${side}, ${info}, ${gap}, ${showRules})`), expected);
+    }
+});
+
+test("measured widths update the actual page layout without touching the game", () => {
+    const { run } = setup();
+    run(`
+        gameModeSelect.value='pvp'; initializeGame(); handleMove(4,4);
+        let availableWidth = 951;
+        let rulesVisible = true;
+        document.body.getBoundingClientRect = () => ({ width: availableWidth });
+        document.getElementById("boardContainer").getBoundingClientRect = () => ({ width: 600 });
+        globalThis.getComputedStyle = element => ({
+            getPropertyValue: name => name === "--side-width" ? "332px" : "280px",
+            columnGap: "20px",
+            display: element === infoPanel && !rulesVisible ? "none" : "flex"
+        });
+    `);
+    for (const [width, showRules, expected] of [
+        [951, true, "one"], [952, true, "two"], [1252, true, "three"],
+        [1252, false, "two"], [951, false, "one"]
+    ]) {
+        run(`availableWidth=${width}; rulesVisible=${showRules}; updatePageLayout()`);
+        assert.equal(run("document.getElementById('mainArea').dataset.layout"), expected);
+        assert.equal(run("moveHistory.length"), 1);
+    }
+});
+
+test("rules dialog shares content and preserves the current game on close and resize", () => {
+    const { run, mediaQuery } = setup();
+    run("gameModeSelect.value='pvp'; initializeGame(); handleMove(4,4)");
+    run("infoPanel.appendChild(rulesContent); document.getElementById('rulesBtn').click()");
+    assert.equal(run("rulesDialog.open"), true);
+    assert.ok(run("rulesContent.parentNode === rulesDialogBody"));
+    run("document.getElementById('closeRulesBtn').click()");
+    assert.equal(run("rulesDialog.open"), false);
+    assert.ok(run("rulesContent.parentNode === infoPanel"));
+    assert.equal(run("moveHistory.length"), 1);
+
+    run("document.getElementById('rulesBtn').click()");
+    mediaQuery.change({ matches: true });
+    assert.equal(run("rulesDialog.open"), true);
+    mediaQuery.change({ matches: false });
+    assert.equal(run("rulesDialog.open"), false);
+    assert.ok(run("rulesContent.parentNode === infoPanel"));
+    assert.equal(run("moveHistory.length"), 1);
+});
+
+test("all board sizes render the matching grid and coordinate labels", () => {
+    const { run } = setup();
+    run("gameModeSelect.value='pvp'");
+    for (const size of [7, 9, 11, 13, 7]) {
+        run(`boardSizeSelect.value='${size}'; initializeGame()`);
+        assert.equal(run("document.documentElement.style['--board-size']"), String(size));
+        assert.equal(run("boardDiv.children.length"), size * size);
+        assert.equal(run("columnLabelsDiv.children.length"), size);
+        assert.equal(run("rowLabelsDiv.children.length"), size);
+        assert.equal(run("columnLabelsDiv.children.at(-1).textContent"), String.fromCharCode(64 + size));
+        assert.equal(run("rowLabelsDiv.children.at(-1).textContent"), size);
+    }
+});
 
 test("automatic terminal fill refreshes legal move counts and undo restores them", () => {
     const { run } = setup();

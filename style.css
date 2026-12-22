@@ -1,6 +1,8 @@
 /* ==================== 主题变量 ==================== */
 
 :root {
+    /* Keep layout thresholds stable when a vertical scrollbar appears. */
+    scrollbar-gutter: stable;
     --bg-color: #f5f6f8;
     --text-color: #333333;
     --panel-bg: #ffffff;
@@ -25,10 +27,24 @@
     --select-bg: #ffffff;
     --select-border: #cccccc;
 
-    --cell-size: 60px;
-    --piece-size: 42px;
-    --coord-label-width: 40px;
-    --coord-label-height: 40px;
+    --board-size: 9;
+    --piece-size: 70%;
+    --board-gap: clamp(1px, 0.2vw, 2px);
+    --board-padding: clamp(3px, 1vw, 15px);
+    --coord-size: clamp(18px, 3vw, 40px);
+    --panel-gap: 20px;
+    --info-width: 280px;
+    --side-width: 332px;
+
+    --board-gaps: calc((var(--board-size) - 1) * var(--board-gap));
+    --board-chrome: calc(2 * var(--board-padding) + var(--coord-size));
+    /* Reserve room for the title and controls; short or narrow screens may scroll vertically. */
+    --preferred-board-width: clamp(
+        calc(30px * var(--board-size) + var(--board-gaps) + var(--board-chrome)),
+        calc(100vh - 180px),
+        calc(60px * var(--board-size) + var(--board-gaps) + var(--board-chrome))
+    );
+    --play-width: calc(var(--preferred-board-width) + var(--side-width) + var(--panel-gap));
 }
 
 .dark {
@@ -113,8 +129,16 @@ select {
     justify-content: center;
     align-items: center;
     gap: 12px;
-    margin-bottom: 25px;
+    margin-bottom: 16px;
     padding: 0 12px;
+}
+
+#rulesBtn {
+    display: none;
+}
+
+#topBar p {
+    margin: 0;
 }
 
 #themeToggle {
@@ -125,60 +149,81 @@ select {
 
 /* ==================== 主布局 ==================== */
 
+/* Board width is independent of the page layout. The layout attributes
+   only decide which panels fit alongside it. */
 #mainArea {
     display: flex;
-    justify-content: safe center;
+    flex-direction: row-reverse;
+    flex-wrap: wrap;
+    justify-content: center;
     align-items: flex-start;
-    gap: 20px;
-    max-width: none;
+    gap: var(--panel-gap);
+    max-width: var(--preferred-board-width);
     margin: 0 auto;
-    padding: 0;
-    overflow-x: auto;
 }
 
-#mainArea > * {
-    position: relative;
-    z-index: 1;
+#mainArea[data-layout="two"] {
+    max-width: var(--play-width);
+}
+
+#mainArea[data-layout="three"] {
+    max-width: calc(var(--play-width) + var(--info-width) + var(--panel-gap));
+}
+
+#playArea {
+    display: flex;
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: flex-start;
+    gap: var(--panel-gap);
+    width: min(100%, var(--play-width));
+    min-width: 0;
 }
 
 #infoPanel {
-    flex: 0 0 280px;
-    flex-shrink: 0;
-    width: 280px;
-    overflow: hidden;
+    flex: 0 0 auto;
+    width: 100%;
+    min-width: 0;
     font-size: 16px;
     text-align: left;
+    overflow-wrap: anywhere;
 }
 
-#infoPanel h2 {
-    margin-top: 0;
-    margin-bottom: 8px;
-    font-size: 20px;
+#mainArea[data-layout="three"] #infoPanel {
+    width: min(100%, var(--info-width));
 }
 
-#infoPanel h3 {
+#rulesContent {
+    font-size: 16px;
+    text-align: left;
+    overflow-wrap: anywhere;
+}
+
+#rulesContent h3 {
     margin: 14px 0 8px;
     font-size: 18px;
 }
 
-#infoPanel p,
-#infoPanel li {
+#rulesContent h3:first-child {
+    margin-top: 0;
+}
+
+#rulesContent p,
+#rulesContent li {
     font-size: 16px;
     line-height: 1.6;
 }
 
-#infoPanel ul {
+#rulesContent ul {
     margin: 0;
     padding-left: 20px;
 }
 
 #boardContainer {
-    display: flex;
     flex: 0 0 auto;
-    justify-content: center;
+    width: min(100%, var(--preferred-board-width));
     min-width: 0;
-    max-width: 100vw;
-    overflow-x: auto;
 }
 
 #sidePanel {
@@ -186,8 +231,14 @@ select {
     flex: 0 0 auto;
     flex-direction: column;
     gap: 15px;
-    width: fit-content;
-    overflow: hidden;
+    width: 100%;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+#mainArea[data-layout="two"] #sidePanel,
+#mainArea[data-layout="three"] #sidePanel {
+    width: min(100%, var(--side-width));
 }
 
 .panelCard {
@@ -208,9 +259,10 @@ select {
 /* ==================== 棋盘区域 ==================== */
 
 #gameArea {
-    width: fit-content;
+    container-type: inline-size;
+    width: 100%;
     margin: 0 auto;
-    padding: 15px 20px 20px 15px;
+    padding: var(--board-padding);
     background: var(--board-bg);
     border-radius: 12px;
     box-shadow: var(--board-shadow);
@@ -218,50 +270,49 @@ select {
 }
 
 #boardRow {
-    display: flex;
-    align-items: flex-start;
+    display: grid;
+    grid-template-columns: var(--coord-size) minmax(0, 1fr);
 }
 
 #board {
     display: grid;
-    justify-content: center;
-    gap: 2px;
-    grid-template-columns: repeat(8, var(--cell-size));
+    gap: var(--board-gap);
+    grid-template-columns: repeat(var(--board-size), minmax(0, 1fr));
+    grid-template-rows: repeat(var(--board-size), minmax(0, 1fr));
+    min-width: 0;
+    width: 100%;
+    aspect-ratio: 1;
+    align-self: start;
 }
-
-/* ==================== 坐标标签 ==================== */
 
 .coord-label {
     display: flex;
     justify-content: center;
     align-items: center;
+    min-width: 0;
+    min-height: 0;
     color: var(--coord-color);
     font-weight: bold;
+    line-height: 1;
+    font-size: 12px;
+    /* 100cqw is the game card's content width, including the row labels. */
+    font-size: clamp(10px, calc((100cqw - var(--coord-size) - var(--board-gaps)) / var(--board-size) * 0.3), 16px);
 }
 
 #columnLabels {
-    display: flex;
-    gap: 2px;
-    margin-left: var(--coord-label-width);
-}
-
-#columnLabels .coord-label {
-    width: var(--cell-size);
-    height: var(--coord-label-height);
+    display: grid;
+    grid-template-columns: repeat(var(--board-size), minmax(0, 1fr));
+    gap: var(--board-gap);
+    margin-left: var(--coord-size);
+    height: var(--coord-size);
 }
 
 #rowLabels {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
+    display: grid;
+    grid-template-rows: repeat(var(--board-size), minmax(0, 1fr));
+    gap: var(--board-gap);
+    min-height: 0;
 }
-
-#rowLabels .coord-label {
-    width: var(--coord-label-width);
-    height: var(--cell-size);
-}
-
-/* ==================== 格子 ==================== */
 
 .cell {
     position: relative;
@@ -269,8 +320,8 @@ select {
     display: flex;
     justify-content: center;
     align-items: center;
-    width: var(--cell-size);
-    height: var(--cell-size);
+    min-width: 0;
+    min-height: 0;
     background-color: var(--cell-bg);
     border: 1px solid var(--cell-border);
     cursor: pointer;
@@ -331,7 +382,7 @@ select {
 
 .piece-auto-filled {
     outline: 2px dashed #b56b17;
-    outline-offset: -4px;
+    outline-offset: -2px;
 }
 
 @keyframes placePiece {
@@ -374,7 +425,7 @@ select {
 #recordPanel,
 #replayPanel,
 #onlinePanel {
-    width: 300px;
+    width: 100%;
     margin: 20px auto;
     text-align: left;
 }
@@ -406,6 +457,7 @@ select {
 
 #replayControls {
     display: flex;
+    flex-wrap: wrap;
     gap: 6px;
     margin-bottom: 8px;
 }
@@ -413,6 +465,7 @@ select {
 #replayControls button {
     flex: 1;
     min-width: 40px;
+    max-width: 72px;
 }
 
 #replayControls button:disabled,
@@ -438,12 +491,23 @@ select {
 
 #playerColorSelection > div {
     display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
     align-items: center;
     gap: 6px;
 }
 
+#onlineJoinSection {
+    display: flex;
+    max-width: 400px;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
 #onlinePanel input[type="text"] {
-    width: calc(100% - 90px);
+    flex: 1 1 120px;
+    min-width: 0;
+    width: 100%;
     padding: 8px;
     background: var(--select-bg);
     border: 1px solid var(--select-border);
@@ -475,6 +539,63 @@ select {
 
 /* ==================== 结束弹窗 ==================== */
 
+#rulesDialog {
+    width: min(520px, calc(100% - 24px));
+    max-height: calc(100vh - 24px);
+    max-height: calc(100dvh - 24px);
+    padding: 0;
+    border: 1px solid var(--panel-border);
+    border-radius: 12px;
+    background: var(--panel-bg);
+    color: var(--text-color);
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
+    overflow: hidden;
+}
+
+#rulesDialog[open] {
+    display: flex;
+    flex-direction: column;
+}
+
+#rulesDialog::backdrop {
+    background: var(--overlay-bg);
+}
+
+html:has(#rulesDialog[open]) {
+    overflow: hidden;
+}
+
+#rulesDialogHeader {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--panel-border);
+}
+
+#rulesDialogTitle {
+    font-size: 18px;
+    margin: 0;
+}
+
+#closeRulesBtn {
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+    font-size: 26px;
+    line-height: 1;
+}
+
+#rulesDialogBody {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 16px;
+}
+
 #overlay {
     position: fixed;
     top: 0;
@@ -490,6 +611,9 @@ select {
 
 #resultBox {
     position: relative;
+    max-width: calc(100% - 24px);
+    max-height: calc(100% - 24px);
+    overflow-y: auto;
     padding: 30px;
     background: var(--result-box-bg);
     border-radius: 12px;
@@ -580,125 +704,18 @@ select {
 /* ==================== 响应式布局 ==================== */
 
 @media (max-width: 900px) {
-    #mainArea {
-        flex-direction: column;
-        justify-content: center;
-        align-items: center;
-        gap: 20px;
-        overflow-x: hidden;
+    #rulesBtn {
+        display: inline-block;
     }
 
-    #infoPanel,
-        #boardContainer,
-        #sidePanel {
-        flex: 0 0 auto;
-        width: 100%;
-        max-width: 600px;
-    }
-
-    #boardContainer {
-        display: flex;
-        justify-content: center;
-        overflow-x: auto;
-    }
-
-    /* ===== 棋盘自适应 ===== */
-
-    #board {
-        gap: 2px;
-        grid-template-columns: repeat(var(--board-size), 1fr) !important;
-        grid-template-rows: repeat(var(--board-size), 1fr) !important;
-        width: 100%;
-        height: auto;
-        aspect-ratio: 1;
-    }
-
-    .cell {
-        width: auto !important;
-        height: auto !important;
-        aspect-ratio: 1;
-    }
-
-    .piece {
-        --piece-size: 70%;
-    }
-
-    /* ==================== 列标签 ==================== */
-
-    #columnLabels {
-        box-sizing: border-box;
-        display: grid;
-        gap: 2px;
-        grid-template-columns: repeat(var(--board-size), 1fr) !important;
-        width: calc(100% - var(--coord-label-width));
-        margin-left: var(--coord-label-width);
-    }
-
-    #columnLabels .coord-label {
-        display: flex;
-        justify-content: center;
-        align-items: center;
-        width: auto !important;
-        height: var(--coord-label-height);
-        font-size: var(--cell-font-size, 14px);
-    }
-
-    /* ==================== 行标签 ==================== */
-
-    #rowLabels {
-        display: flex;
-        flex-direction: column;
-        flex-shrink: 0;
-        gap: 2px;
-        width: var(--coord-label-width);
-    }
-
-    #rowLabels .coord-label {
-        display: flex;
-        flex: 1;
-        justify-content: center;
-        align-items: center;
-        height: auto !important;
-        font-size: var(--cell-font-size, 14px);
-    }
-
-    /* ==================== 棋盘行容器 ==================== */
-
-    #boardRow {
-        display: flex;
-        align-items: stretch;
-        width: 100%;
-    }
-
-    /* ==================== 棋盘容器 ==================== */
-
-    #gameArea {
-        box-sizing: border-box;
-        width: 100%;
-        margin: 0 auto;
-        padding: 15px;
-    }
-
-    #historyPanel,
-        #recordPanel,
-        #replayPanel,
-        #onlinePanel {
-        width: 100%;
-        margin: 12px auto;
-    }
-
-    #themeToggle {
-        padding: 6px 12px;
-        font-size: 16px;
-        line-height: 1.4;
+    #infoPanel {
+        display: none;
     }
 }
 
 @media (max-width: 600px) {
     :root {
-        --cell-size: 40px;
-        --coord-label-width: 28px;
-        --coord-label-height: 28px;
+        --panel-gap: 12px;
     }
 
     h1 {
@@ -706,177 +723,39 @@ select {
     }
 
     button,
-        select {
+    select {
         padding: 6px 12px;
         font-size: 14px;
     }
 
     #topBar {
         gap: 8px;
-    }
-
-    /* ==================== 棋盘自适应 ==================== */
-
-    #board {
-        gap: 1px !important;
-    }
-
-    #columnLabels {
-        gap: 1px;
-    }
-
-    #rowLabels {
-        gap: 1px !important;
+        padding: 0 4px;
     }
 
     .panelCard {
         padding: 12px;
     }
 
-    #gameArea {
-        padding: 8px 12px 12px 8px;
+    #historyPanel,
+    #recordPanel,
+    #replayPanel,
+    #onlinePanel {
+        margin: 12px auto;
     }
 
     #themeToggle {
         padding: 6px 10px;
         font-size: 14px;
-        line-height: 1.4;
-    }
-}
-
-@media (max-width: 480px) {
-    :root {
-        --cell-size: 34px;
-        --coord-label-width: 24px;
-        --coord-label-height: 24px;
-    }
-
-    #board {
-        gap: 1px;
-    }
-
-    #columnLabels {
-        gap: 1px;
-    }
-
-    #rowLabels {
-        gap: 1px;
-    }
-
-    #gameArea {
-        padding: 6px 10px 10px 6px;
-    }
-}
-
-@media (max-width: 400px) {
-    :root {
-        --cell-size: 28px;
-        --coord-label-width: 20px;
-        --coord-label-height: 20px;
-    }
-
-    button,
-        select {
-        padding: 5px 10px;
-        font-size: 13px;
-    }
-
-    #board {
-        gap: 1px;
-    }
-
-    #columnLabels {
-        gap: 1px;
-    }
-
-    #rowLabels {
-        gap: 1px;
-    }
-
-    #gameArea {
-        padding: 4px 8px 8px 4px;
-    }
-
-    #themeToggle {
-        padding: 4px 8px;
-        font-size: 14px;
     }
 }
 
 @media (max-width: 350px) {
-    :root {
-        --cell-size: 24px;
-        --coord-label-width: 18px;
-        --coord-label-height: 18px;
-    }
-
-    #gameArea {
-        padding: 2px;
+    button,
+    select {
+        padding: 5px 10px;
     }
 }
-
-@media (min-width: 901px) and (max-width: 1200px) {
-    #mainArea {
-        justify-content: flex-start;
-        overflow-x: auto;
-    }
-}
-
-/* 13 路棋盘优先保证棋盘和对局操作同时可见。 */
-.board-13 #topBar p {
-    margin: 0;
-}
-
-.board-13 #topBar {
-    margin-bottom: 16px;
-}
-
-@media (min-width: 901px) {
-    .board-13 {
-        --panel-space: 800px;
-        --cell-size: clamp(30px, min((100vw - var(--panel-space)) / 13, (100vh - 255px) / 13), 60px);
-        --piece-size: calc(var(--cell-size) * 0.7);
-    }
-
-    .board-13 #sidePanel {
-        width: 332px;
-    }
-}
-
-@media (max-width: 1259px) {
-    .board-13 #infoPanel {
-        order: 1;
-    }
-}
-
-@media (min-width: 901px) and (max-width: 1259px) {
-    .board-13 {
-        --panel-space: 500px;
-    }
-
-    .board-13 #mainArea {
-        flex-wrap: wrap;
-        justify-content: center;
-    }
-
-    .board-13 #infoPanel {
-        flex-basis: 100%;
-        max-width: 940px;
-    }
-}
-
-@media (max-width: 900px) {
-    .board-13 #gameArea {
-        --piece-size: 70%;
-    }
-
-    .board-13 .coord-label {
-        min-width: 0;
-        font-size: clamp(10px, 3vw, 14px) !important;
-    }
-}
-
-/* ==================== 工具类 ==================== */
 
 .hidden {
     display: none !important;

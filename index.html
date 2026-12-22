@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>封域棋</title>
-    <link rel="stylesheet" href="style.css?v=board13">
+    <link rel="stylesheet" href="style.css?v=responsive-3">
 </head>
 <body>
     <h1>封域棋 Zone Lock Chess</h1>
@@ -22,6 +22,7 @@
 
         <button type="button" id="restartBtn">重新开始</button>
         <button type="button" id="undoBtn">悔棋</button>
+        <button type="button" id="rulesBtn" aria-haspopup="dialog" aria-controls="rulesDialog">游戏规则</button>
         <button type="button" id="themeToggle" title="切换主题">🌙</button>
 
         <label for="gameMode">模式：</label>
@@ -34,118 +35,129 @@
     </div>
 
     <div id="mainArea">
-        <div id="infoPanel" class="panelCard">
-            
-            <h3>游戏目标</h3>
-            <p>控制空间，限制对手行动，在终局争取更大的子数优势。</p>
+        <div id="playArea">
+            <div id="boardContainer">
+                <div id="gameArea">
+                    <div id="columnLabels"></div>
+                    <div id="boardRow">
+                        <div id="rowLabels"></div>
+                        <div id="board"></div>
+                    </div>
+                </div>
+            </div>
 
-            <h3>游戏规则</h3>
-            <ul>
-                <li>黑棋先手，轮流落子。</li>
-                <li>落子不能与对方棋子上下左右相邻，但是可以与己方棋子相邻。</li>
-                <li>同时与双方棋子相邻的位置将会永久弃用。</li>
-                <li>任一方无合法落点时立即结束，另一方的所有合法落点自动补子。补齐的棋子带虚线环，落子动画结束后显示结果。</li>
-                <li>终局按黑棋子数减白棋子数计分（K = 2）。子数差大于 2 黑胜，等于 2 和棋，小于 2 白胜。</li>
-            </ul>
+            <div id="sidePanel">
+                <div class="panelCard">
+                    <p id="turnText" aria-live="polite">当前玩家：黑棋</p>
+                    <div id="alphaZeroStatus" role="status" hidden></div>
+                    <button type="button" id="alphaZeroRetry" hidden>重试加载</button>
 
-            <p><a href="https://github.com/thudyq/Zone-Lock-Chess/blob/main/symmetry-strategy.md" target="_blank" rel="noopener noreferrer">为什么改用奇数棋盘，取 K = 2？</a></p>
+                    <div id="playerColorSelection">
+                        <div>
+                            <label for="playerColorSelect">玩家执子：</label>
+                            <select id="playerColorSelect">
+                                <option value="1">黑棋 (先手)</option>
+                                <option value="2">白棋 (后手)</option>
+                            </select>
+                        </div>
 
-            <h3>操作提示</h3>
-            <p>你可以在顶部调整棋盘大小，切换双人、AI 或在线对战模式，也可以使用悔棋与棋谱功能。</p>
-        </div>
+                        <div>
+                            <label id="aiDifficultyLabel" class="ai-difficulty-label" for="aiDifficulty">AI 难度：</label>
+                            <select id="aiDifficulty" class="ai-difficulty-select">
+                                <option value="easy">简单</option>
+                                <option value="medium" selected>普通</option>
+                                <option value="alphazero">AlphaZero</option>
+                            </select>
+                        </div>
+                    </div>
 
-        <div id="boardContainer">
-            <div id="gameArea">
-                <div id="columnLabels"></div>
-                <div id="boardRow">
-                    <div id="rowLabels"></div>
-                    <div id="board"></div>
+                    <p id="moveCountText"></p>
+                    <p id="evaluationText"></p>
+
+                    <div id="historyPanel">
+                        <h3>棋谱记录</h3>
+                        <ol id="historyList"></ol>
+                    </div>
+
+                    <div id="onlinePanel" class="hidden">
+                        <h3>在线对战</h3>
+                        <div id="onlineCreateSection">
+                            <button type="button" id="createRoomBtn">创建房间</button>
+                        </div>
+                        <div id="onlineJoinSection">
+                            <input type="text" id="roomCodeInput" placeholder="输入6位房间号" maxlength="6">
+                            <button type="button" id="joinRoomBtn">加入房间</button>
+                        </div>
+                        <div id="onlineStatus"></div>
+                        <div id="colorSelection" class="hidden">
+                            <p>请选择你的棋子颜色：</p>
+                            <button type="button" id="chooseBlackBtn">⚫ 黑棋</button>
+                            <button type="button" id="chooseWhiteBtn">⚪ 白棋</button>
+                            <p id="colorStatus"></p>
+                        </div>
+                        <div id="roomCodeDisplay" class="hidden"></div>
+                        <button type="button" id="leaveRoomBtn" class="hidden">离开房间</button>
+                    </div>
+
+                    <div id="recordPanel">
+                        <h3>棋谱操作</h3>
+                        <button type="button" id="exportBtn">导出棋谱</button>
+                        <button type="button" id="importBtn">导入棋谱</button>
+                        <input type="file" id="importFile" accept=".json" class="hidden">
+                    </div>
+
+                    <div id="replayPanel" class="hidden">
+                        <h3>回放控制</h3>
+                        <div id="replayControls">
+                            <button type="button" id="replayFirst" title="开始">⏮</button>
+                            <button type="button" id="replayPrev" title="上一步">⏴</button>
+                            <button type="button" id="replayPlayPause" title="播放/暂停">▶</button>
+                            <button type="button" id="replayNext" title="下一步">⏵</button>
+                            <button type="button" id="replayLast" title="结束">⏭</button>
+                        </div>
+                        <div id="replaySpeed">
+                            <label for="replaySpeedSelect">速度：</label>
+                            <select id="replaySpeedSelect">
+                                <option value="2000">慢</option>
+                                <option value="1000" selected>正常</option>
+                                <option value="500">快</option>
+                            </select>
+                        </div>
+                        <button type="button" id="resumeGameBtn">从当前步继续对弈</button>
+                    </div>
                 </div>
             </div>
         </div>
 
-        <div id="sidePanel">
-            <div class="panelCard">
-                <p id="turnText" aria-live="polite">当前玩家：黑棋</p>
-                <div id="alphaZeroStatus" role="status" hidden></div>
-                <button type="button" id="alphaZeroRetry" hidden>重试加载</button>
+        <div id="infoPanel" class="panelCard">
+            <div id="rulesContent">
+                <h3>游戏目标</h3>
+                <p>控制空间，限制对手行动，在终局争取更大的子数优势。</p>
 
-                <div id="playerColorSelection">
-                    <div>
-                        <label for="playerColorSelect">玩家执子：</label>
-                        <select id="playerColorSelect">
-                            <option value="1">黑棋 (先手)</option>
-                            <option value="2">白棋 (后手)</option>
-                        </select>
-                    </div>
+                <h3>游戏规则</h3>
+                <ul>
+                    <li>黑棋先手，轮流落子。</li>
+                    <li>落子不能与对方棋子上下左右相邻，但是可以与己方棋子相邻。</li>
+                    <li>同时与双方棋子相邻的位置将会永久弃用。</li>
+                    <li>任一方无合法落点时立即结束，另一方的所有合法落点自动补子。补齐的棋子带虚线环，落子动画结束后显示结果。</li>
+                    <li>终局按黑棋子数减白棋子数计分（K = 2）。子数差大于 2 黑胜，等于 2 和棋，小于 2 白胜。</li>
+                </ul>
 
-                    <div>
-                        <label id="aiDifficultyLabel" class="ai-difficulty-label" for="aiDifficulty">AI 难度：</label>
-                        <select id="aiDifficulty" class="ai-difficulty-select">
-                            <option value="easy">简单</option>
-                            <option value="medium" selected>普通</option>
-                            <option value="alphazero">AlphaZero</option>
-                        </select>
-                    </div>
-                </div>
+                <p><a href="https://github.com/thudyq/Zone-Lock-Chess/blob/main/symmetry-strategy.md" target="_blank" rel="noopener noreferrer">为什么改用奇数棋盘，取 K = 2？</a></p>
 
-                <p id="moveCountText"></p>
-                <p id="evaluationText"></p>
-
-                <div id="historyPanel">
-                    <h3>棋谱记录</h3>
-                    <ol id="historyList"></ol>
-                </div>
-
-                <div id="onlinePanel" class="hidden">
-                    <h3>在线对战</h3>
-                    <div id="onlineCreateSection">
-                        <button type="button" id="createRoomBtn">创建房间</button>
-                    </div>
-                    <div id="onlineJoinSection">
-                        <input type="text" id="roomCodeInput" placeholder="输入6位房间号" maxlength="6">
-                        <button type="button" id="joinRoomBtn">加入房间</button>
-                    </div>
-                    <div id="onlineStatus"></div>
-                    <div id="colorSelection" class="hidden">
-                        <p>请选择你的棋子颜色：</p>
-                        <button type="button" id="chooseBlackBtn">⚫ 黑棋</button>
-                        <button type="button" id="chooseWhiteBtn">⚪ 白棋</button>
-                        <p id="colorStatus"></p>
-                    </div>
-                    <div id="roomCodeDisplay" class="hidden"></div>
-                    <button type="button" id="leaveRoomBtn" class="hidden">离开房间</button>
-                </div>
-
-                <div id="recordPanel">
-                    <h3>棋谱操作</h3>
-                    <button type="button" id="exportBtn">导出棋谱</button>
-                    <button type="button" id="importBtn">导入棋谱</button>
-                    <input type="file" id="importFile" accept=".json" class="hidden">
-                </div>
-
-                <div id="replayPanel" class="hidden">
-                    <h3>回放控制</h3>
-                    <div id="replayControls">
-                        <button type="button" id="replayFirst" title="开始">⏮</button>
-                        <button type="button" id="replayPrev" title="上一步">⏴</button>
-                        <button type="button" id="replayPlayPause" title="播放/暂停">▶</button>
-                        <button type="button" id="replayNext" title="下一步">⏵</button>
-                        <button type="button" id="replayLast" title="结束">⏭</button>
-                    </div>
-                    <div id="replaySpeed">
-                        <label for="replaySpeedSelect">速度：</label>
-                        <select id="replaySpeedSelect">
-                            <option value="2000">慢</option>
-                            <option value="1000" selected>正常</option>
-                            <option value="500">快</option>
-                        </select>
-                    </div>
-                    <button type="button" id="resumeGameBtn">从当前步继续对弈</button>
-                </div>
+                <h3>操作提示</h3>
+                <p>你可以在顶部调整棋盘大小，切换双人、AI 或在线对战模式，也可以使用悔棋与棋谱功能。</p>
             </div>
         </div>
     </div>
+
+    <dialog id="rulesDialog" aria-labelledby="rulesDialogTitle">
+        <div id="rulesDialogHeader">
+            <h2 id="rulesDialogTitle">游戏说明</h2>
+            <button type="button" id="closeRulesBtn" aria-label="关闭游戏规则" autofocus>×</button>
+        </div>
+        <div id="rulesDialogBody"></div>
+    </dialog>
 
     <div id="overlay" class="hidden">
         <div id="resultBox">
@@ -170,6 +182,6 @@
     </div>
 
     <script src="rules.js?v=board13"></script>
-    <script src="script.js?v=pages-2"></script>
+    <script src="script.js?v=responsive-3"></script>
 </body>
 </html>
