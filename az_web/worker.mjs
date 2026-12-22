@@ -1,6 +1,6 @@
 import { replayMoves } from "../mcts/chess-engine.js";
-import { createEvaluator, runtimeAsset, setRuntimeBinary } from "./inference.mjs?v=loading-1";
-import { downloadAsset } from "./download.mjs?v=loading-1";
+import { createEvaluator, runtimeAsset, setRuntimeBinary } from "./inference.mjs?v=pages-1";
+import { downloadVerifiedAsset } from "./download.mjs?v=pages-1";
 import { chooseMove } from "./search.mjs?v=board13";
 
 const manifestUrl = new URL("./models/manifest.json", import.meta.url);
@@ -21,14 +21,18 @@ async function loadModel(size, report) {
     if (!model || model.boardSize !== size) throw new Error(`当前没有 ${size}×${size} 模型`);
     if (loadedModel !== model.id) {
         if (!runtimeDownloaded) {
-            const bytes = await downloadAsset(runtimeAsset.url, runtimeAsset.bytes,
+            const bytes = await downloadVerifiedAsset(runtimeAsset,
                 (received, total) => report("runtime", received, total));
             setRuntimeBinary(bytes);
             runtimeDownloaded = true;
         }
         const modelUrl = new URL(model.path, manifestUrl);
         modelUrl.searchParams.set("v", model.sha256);
-        const weights = await downloadAsset(modelUrl, model.bytes,
+        // Newly exported models stay same-origin until pinned to a published commit.
+        const cdnUrl = /^[a-f0-9]{40}$/.test(model.cdnCommit)
+            ? `https://cdn.jsdelivr.net/gh/thudyq/Zone-Lock-Chess@${model.cdnCommit}/az_web/models/${model.path}`
+            : null;
+        const weights = await downloadVerifiedAsset({ ...model, url: modelUrl, cdnUrl },
             (received, total) => report("model", received, total));
         report("initialize");
         const evaluator = await createEvaluator(weights);

@@ -976,7 +976,7 @@ async function prepareAlphaZero() {
     if (aiModel) disposeAiModel();
     let worker;
     try {
-        worker = new Worker("./az_web/worker.mjs?v=loading-1", { type: "module" });
+        worker = new Worker("./az_web/worker.mjs?v=pages-1", { type: "module" });
     } catch (error) {
         aiLoadError = error;
         updateAlphaZeroStatus();

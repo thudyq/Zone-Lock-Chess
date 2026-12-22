@@ -7,6 +7,8 @@ ort.env.wasm.wasmPaths = new URL("./runtime/", import.meta.url).href;
 // Keep the runtime version in sync with the vendored assets and server cache policy.
 export const runtimeAsset = {
     url: new URL("./runtime/ort-wasm-simd-threaded.wasm?v=1.23.2", import.meta.url),
+    cdnUrl: "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.23.2/dist/ort-wasm-simd-threaded.wasm",
+    sha256: "45eaee27761ad883742a8d4b8fce1538d60ce43b51adf1726fafccc59b8c1a15",
     bytes: 11905541
 };
 

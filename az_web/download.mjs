@@ -30,3 +30,18 @@ export async function downloadAsset(url, total, report, fetcher = fetch) {
         reader.releaseLock();
     }
 }
+
+// Only GitHub Pages uses the mirror. Wait for failure before requesting the origin.
+export async function downloadVerifiedAsset({ url, cdnUrl, bytes, sha256 }, report, fetcher = fetch) {
+    if (url.hostname.endsWith(".github.io") && cdnUrl && globalThis.crypto?.subtle) {
+        try {
+            const data = await downloadAsset(cdnUrl, bytes, report, fetcher);
+            const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
+            const hex = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
+            if (hex === sha256) return data;
+        } catch {
+            // Network, CORS, stream or digest failure. Keep the original cache key below.
+        }
+    }
+    return downloadAsset(url, bytes, report, fetcher);
+}
