@@ -5,6 +5,9 @@ const { BOARD_SIZES, DEFAULT_BOARD_SIZE, isLegalMove, replayMoves } = require(".
 
 const DEFAULT_PORT = 3000;
 const ROOM_CODE_LENGTH = 6;
+const minute = 60_000;
+const OFFLINE_AFTER = 30_000;
+const SEAT_TIMEOUT = 5 * minute;
 
 const { randomInt, randomUUID, randomBytes } = require("node:crypto");
 const { isIP } = require("node:net");
@@ -35,6 +38,8 @@ function createRoom(rooms, boardSize, now) {
 
     const room = {
         active: now,
+        revision: 0,
+        round: 0,
         code,
         boardSize,
         players: [],
@@ -44,16 +49,7 @@ function createRoom(rooms, boardSize, now) {
         gameOver: false,
         winner: null,
         moveHistory: [],
-        rematchVotes: new Set(),
-        pendingBoardSize: null,
-        boardSizeVotes: new Set(),
-        boardSizeProposalBy: null,
-        pendingRestart: false,
-        restartVotes: new Set(),
-        restartProposalBy: null,
-        pendingUndo: false,
-        undoVotes: new Set(),
-        undoProposalBy: null,
+        proposal: null,
         phase: "waiting"
     };
 
@@ -62,21 +58,13 @@ function createRoom(rooms, boardSize, now) {
 }
 
 function resetRoom(room) {
+    room.round++;
     room.board = createBoard(room.boardSize);
     room.currentPlayer = 1;
     room.gameOver = false;
     room.winner = null;
     room.moveHistory = [];
-    room.rematchVotes.clear();
-    room.pendingBoardSize = null;
-    room.boardSizeVotes.clear();
-    room.boardSizeProposalBy = null;
-    room.pendingRestart = false;
-    room.restartVotes.clear();
-    room.restartProposalBy = null;
-    room.pendingUndo = false;
-    room.undoVotes.clear();
-    room.undoProposalBy = null;
+    room.proposal = null;
 
     // ==================== 重置颜色选择阶段 ====================
     room.phase = "color_selection";
@@ -89,7 +77,6 @@ function resetRoom(room) {
 function undoLastMove(room) {
     if (room.moveHistory.length === 0) return;
 
-    room.rematchVotes.clear();
     room.moveHistory.pop();
     const position = replayMoves(room.boardSize, room.moveHistory);
     room.board = position.board;
@@ -103,6 +90,8 @@ function getRoomState(room, playerId) {
 
     return {
         code: room.code,
+        revision: room.revision,
+        round: room.round,
         boardSize: room.boardSize,
         board: room.board,
         currentPlayer: room.currentPlayer,
@@ -112,22 +101,14 @@ function getRoomState(room, playerId) {
         players: room.players.map((entry) => ({
             id: entry.id,
             color: entry.color,
-            selectedColor: entry.selectedColor
+            selectedColor: entry.selectedColor,
+            connected: entry.connected
         })),
         hostId: room.hostId,
         myColor: player ? player.color : null,
         status: room.phase,
         phase: room.phase,
-        rematchVotes: Array.from(room.rematchVotes),
-        pendingBoardSize: room.pendingBoardSize,
-        boardSizeVotes: Array.from(room.boardSizeVotes),
-        boardSizeProposalBy: room.boardSizeProposalBy,
-        pendingRestart: room.pendingRestart,
-        restartVotes: Array.from(room.restartVotes),
-        restartProposalBy: room.restartProposalBy,
-        pendingUndo: room.pendingUndo,
-        undoVotes: Array.from(room.undoVotes),
-        undoProposalBy: room.undoProposalBy
+        proposal: room.proposal
     };
 }
 
@@ -143,38 +124,32 @@ function check(condition, status = 400, message = "请求参数错误") {
 }
 
 function negotiate(room, player, route, body) {
-    const [pending, owner, votes] = {
-        "/restart": ["pendingRestart", "restartProposalBy", "restartVotes"],
-        "/undo": ["pendingUndo", "undoProposalBy", "undoVotes"],
-        "/change-board-size": ["pendingBoardSize", "boardSizeProposalBy", "boardSizeVotes"]
-    }[route];
-    const resize = route === "/change-board-size";
-    if (resize) check(BOARD_SIZES.includes(body.boardSize));
+    const kind = { "/restart": "restart", "/undo": "undo", "/change-board-size": "resize", "/rematch": "rematch" }[route];
     if (body.action === "propose") {
-        check(!room[pending], 409, "已有待处理的提议");
-        if (route === "/undo") {
+        check(!room.proposal, 409, "已有待处理的提议");
+        if (kind === "resize") check(BOARD_SIZES.includes(body.boardSize) && body.boardSize !== room.boardSize);
+        if (kind === "rematch") check(room.gameOver, 409, "对局尚未结束");
+        if (kind === "undo") {
             check(room.moveHistory.at(-1)?.player === player.color && player.color !== null,
                 403, "只有最后落子的一方可以发起悔棋");
         }
-        room[pending] = resize ? body.boardSize : true;
-        room[owner] = player.id;
-        room[votes].add(player.id);
+        room.proposal = { id: randomUUID(), kind, by: player.id,
+            ...(kind === "resize" && { boardSize: body.boardSize }) };
         return;
     }
-    check(["approve", "reject"].includes(body.action));
-    check(room[pending] && (!resize || room[pending] === body.boardSize), 409, "提议已失效");
+    check(["approve", "reject", "cancel"].includes(body.action));
+    const proposal = room.proposal;
+    check(proposal && proposal.kind === kind && proposal.id === body.proposalId, 409, "提议已失效");
+    check(body.action === "cancel" ? proposal.by === player.id : proposal.by !== player.id,
+        403, "不能操作该提议");
+    room.proposal = null;
     if (body.action === "approve") {
-        check(room[owner] !== player.id, 403, "不能批准自己的提议");
-        if (route === "/undo") undoLastMove(room);
+        if (kind === "undo") undoLastMove(room);
         else {
-            if (resize) room.boardSize = room.pendingBoardSize;
+            if (kind === "resize") room.boardSize = proposal.boardSize;
             resetRoom(room);
-            return;
         }
     }
-    room[pending] = resize ? null : false;
-    room[owner] = null;
-    room[votes].clear();
 }
 
 function play(room, player, route, body) {
@@ -199,18 +174,10 @@ function play(room, player, route, body) {
             room.moveHistory.push({ row, col, player: player.color });
             Object.assign(room, replayMoves(room.boardSize, room.moveHistory));
             // 下一手会使针对上一手的悔棋提议失效。
-            room.pendingUndo = false;
-            room.undoProposalBy = null;
-            room.undoVotes.clear();
-            break;
-        case "/rematch":
-            check(room.gameOver, 409, "对局尚未结束");
-            room.rematchVotes.add(player.id);
-            if (room.rematchVotes.size === 2) resetRoom(room);
+            if (room.proposal?.kind === "undo") room.proposal = null;
             break;
         case "/cancel-board-size-change":
-            check(room.boardSizeProposalBy === player.id, 403, "只能撤销自己的提议");
-            negotiate(room, player, "/change-board-size", { action: "reject", boardSize: room.pendingBoardSize });
+            negotiate(room, player, "/change-board-size", { action: "cancel", proposalId: body.proposalId });
             break;
         default:
             negotiate(room, player, route, body);
@@ -218,48 +185,125 @@ function play(room, player, route, body) {
 }
 
 const routes = new Set(["/create-room", "/join-room", "/move", "/rematch", "/choose-color",
-    "/restart", "/undo", "/change-board-size", "/cancel-board-size-change", "/leave-room"]);
+    "/restart", "/undo", "/change-board-size", "/cancel-board-size-change", "/leave-room", "/cancel-entry"]);
 
-function handleGame(rooms, route, body, authorization, now) {
+function removePlayer(rooms, room, player, now) {
+    if (room.hostId === player.id) rooms.delete(room.code);
+    else {
+        room.players = room.players.filter(p => p !== player);
+        resetRoom(room);
+        room.phase = "waiting";
+        room.active = now;
+        room.revision++;
+    }
+}
+
+function refreshRoom(rooms, room, now) {
+    const ttl = [5, 15, 60][room.players.length] * minute;
+    if (now - room.active >= ttl || room.players.some(p => p.id === room.hostId && now - p.seen >= SEAT_TIMEOUT)) {
+        rooms.delete(room.code);
+        return;
+    }
+    for (const player of [...room.players]) {
+        if (now - player.seen >= SEAT_TIMEOUT) removePlayer(rooms, room, player, now);
+        else if (player.connected && now - player.seen >= OFFLINE_AFTER) {
+            player.connected = false;
+            room.revision++;
+        }
+    }
+}
+
+function touchPlayer(room, player, now) {
+    player.seen = now;
+    if (!player.connected) {
+        player.connected = true;
+        room.revision++;
+    }
+}
+
+function joinSeat(room, now, entryKey) {
+    check(room.players.length < 2, 403, "房间已满");
+    const player = { id: randomUUID(), token: randomBytes(32).toString("hex"), entryKey,
+        color: null, selectedColor: null, seen: now, connected: true };
+    room.players.push(player);
+    if (room.players.length === 1) room.hostId = player.id;
+    else room.phase = "color_selection";
+    room.active = now;
+    room.revision++;
+    return player;
+}
+
+function entryResult(room, player) {
+    return { code: room.code, playerId: player.id, playerToken: player.token,
+        color: player.color, boardSize: room.boardSize, phase: room.phase };
+}
+
+function handleGame(rooms, cancelledEntries, route, body, authorization, now) {
+    if (route === "/cancel-entry") {
+        check(typeof body.entryKey === "string" && /^[a-f0-9]{64}$/.test(body.entryKey));
+        // Remember cancellation even if the original request arrives after it.
+        check(cancelledEntries.size < 10000 || cancelledEntries.has(body.entryKey), 503, "服务器繁忙");
+        cancelledEntries.set(body.entryKey, now + SEAT_TIMEOUT);
+        for (const room of rooms.values()) {
+            const player = room.players.find(p => p.entryKey === body.entryKey);
+            if (player) removePlayer(rooms, room, player, now);
+        }
+        return { success: true };
+    }
+    if (route === "/create-room" || route === "/join-room") {
+        check(body.entryKey === undefined || (typeof body.entryKey === "string" && /^[a-f0-9]{64}$/.test(body.entryKey)));
+        check(!body.entryKey || (cancelledEntries.get(body.entryKey) ?? 0) <= now, 403, "进入房间请求已取消");
+    }
     if (route === "/create-room") {
         const size = body.boardSize === undefined ? DEFAULT_BOARD_SIZE : body.boardSize;
         check(BOARD_SIZES.includes(size), 400, "非法棋盘大小");
+        if (body.entryKey) {
+            for (const room of rooms.values()) {
+                refreshRoom(rooms, room, now);
+                if (!rooms.has(room.code) || room.creationKey !== body.entryKey) continue;
+                const host = room.players.find(p => p.id === room.hostId);
+                touchPlayer(room, host, now);
+                return entryResult(room, host);
+            }
+        }
         check(rooms.size < 500, 503, "房间已达上限");
         const room = createRoom(rooms, size, now);
+        if (body.entryKey) {
+            room.creationKey = body.entryKey;
+            return entryResult(room, joinSeat(room, now, body.entryKey));
+        }
         return { code: room.code, boardSize: size };
     }
 
     check(typeof body.code === "string" && /^[A-HJ-NP-Z2-9]{6}$/i.test(body.code));
     const room = rooms.get(body.code.toUpperCase());
     check(room, 404, "房间不存在");
+    refreshRoom(rooms, room, now);
+    check(rooms.has(room.code), 404, "房间不存在");
     if (route === "/join-room") {
-        check(room.players.length < 2, 403, "房间已满");
-        const player = { id: randomUUID(), token: randomBytes(32).toString("hex"),
-            color: null, selectedColor: null, seen: now };
-        room.players.push(player);
-        if (room.players.length === 1) room.hostId = player.id;
-        else room.phase = "color_selection";
-        room.active = now;
-        return { playerId: player.id, playerToken: player.token, color: null,
-            boardSize: room.boardSize, phase: room.phase };
+        const existing = body.entryKey && room.players.find(p => p.entryKey === body.entryKey);
+        if (existing) {
+            touchPlayer(room, existing, now);
+            return entryResult(room, existing);
+        }
+        return entryResult(room, joinSeat(room, now, body.entryKey));
     }
 
     const player = room.players.find(p => authorization === "Bearer " + p.token);
     check(player && (route === "/room-state" || body.playerId === player.id), 403, "未授权");
-    player.seen = now;
+    touchPlayer(room, player, now);
     if (route === "/room-state") return getRoomState(room, player.id);
     if (route === "/leave-room") {
-        if (room.hostId === player.id) rooms.delete(room.code);
-        else {
-            room.players = room.players.filter(p => p !== player);
-            resetRoom(room);
-            room.phase = "waiting";
-            room.active = now;
-        }
+        removePlayer(rooms, room, player, now);
         return { success: true };
     }
+    if (body.expectedRevision !== undefined) {
+        check(body.expectedRevision === room.revision, 409, "局面已变化，请同步后重试");
+    }
+    if (body.expectedRound !== undefined) check(body.expectedRound === room.round, 409, "对局已变化，请同步后重试");
     play(room, player, route, body);
     room.active = now;
+    room.revision++;
     return { success: true, state: getRoomState(room, player.id) };
 }
 
@@ -308,21 +352,18 @@ async function readBody(req) {
     return body;
 }
 
-const minute = 60_000;
 function createServer({ clock = Date.now, origin = process.env.PUBLIC_ORIGIN, proxy = false } = {}) {
     if (origin && (!/^https?:\/\//.test(origin) || new URL(origin).origin !== origin)) {
         throw new Error("PUBLIC_ORIGIN 应为完整来源，不含路径");
     }
     const rooms = new Map();
+    const cancelledEntries = new Map();
     const clients = new Map();
 
     function cleanup() {
         const now = clock();
-        for (const [code, room] of rooms) {
-            const ttl = [5, 15, 60][room.players.length] * minute;
-            const disconnected = room.players.length && room.players.every(p => now - p.seen >= 5 * minute);
-            if (disconnected || now - room.active >= ttl) rooms.delete(code);
-        }
+        for (const room of rooms.values()) refreshRoom(rooms, room, now);
+        for (const [key, until] of cancelledEntries) if (now >= until) cancelledEntries.delete(key);
         for (const [ip, client] of clients) {
             if (now >= client.until) clients.delete(ip);
         }
@@ -372,12 +413,12 @@ function createServer({ clock = Date.now, origin = process.env.PUBLIC_ORIGIN, pr
             }
             if (route === "/health") return json(res, 200, { ok: true });
             check(route === "/room-state", 404, "接口不存在");
-            return json(res, 200, handleGame(rooms, route, { code: url.searchParams.get("room") },
+            return json(res, 200, handleGame(rooms, cancelledEntries, route, { code: url.searchParams.get("room") },
                 req.headers.authorization, clock()));
         }
         check(req.method === "POST" && routes.has(route), 404, "接口不存在");
         const body = await readBody(req);
-        json(res, 200, handleGame(rooms, route, body, req.headers.authorization, clock()));
+        json(res, 200, handleGame(rooms, cancelledEntries, route, body, req.headers.authorization, clock()));
     }
 
     const server = http.createServer({

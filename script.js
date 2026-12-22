@@ -31,6 +31,8 @@ const DIFFICULTY_MEDIUM = "medium";
 const DIFFICULTY_ALPHAZERO = "alphazero";
 
 const ROOM_CODE_LENGTH = 6;
+const ONLINE_SESSION_KEY = "zoneLockOnlineSession";
+const ONLINE_LEAVES_KEY = "zoneLockPendingLeaves";
 
 // ==================== DOM 元素引用 ====================
 const boardDiv = document.getElementById("board");
@@ -79,6 +81,7 @@ const chooseBlackBtn = document.getElementById("chooseBlackBtn");
 const chooseWhiteBtn = document.getElementById("chooseWhiteBtn");
 const colorStatus = document.getElementById("colorStatus");
 const leaveRoomBtn = document.getElementById("leaveRoomBtn");
+const cancelProposalBtn = document.getElementById("cancelProposalBtn");
 const confirmModal = document.getElementById("confirmModal");
 const confirmTitle = document.getElementById("confirmTitle");
 const confirmMessage = document.getElementById("confirmMessage");
@@ -117,21 +120,24 @@ let lastPlacedPosition = null;
 let isOnlineMode = false;
 let onlineColor = null;
 let onlinePhase = "waiting";
-let hasNotifiedLeave = false;
-let hasNotifiedNetworkError = false;
 let onlineRoomCode = null;
 let onlinePlayerId = null;
 let onlinePollingTimer = null;
 let isOnlineMyTurn = false;
-let lastPromptedPendingBoardSize = null;
-let boardSizePromptResolver = null;
-let lastPromptedPendingRestart = false;
-let restartPromptResolver = null;
-let lastPromptedPendingUndo = false;
-let undoPromptResolver = null;
-
 let onlineToken = null;
 let pollingToken = null;
+let onlineSyncPending = false;
+let onlineState = null;
+let onlineMutation = null;
+let onlineEntry = null;
+let onlineEntryTimer = null;
+let retryPollAt = 0;
+let pollFailures = 0;
+let activeConfirm = null;
+let activeProposalPrompt = null;
+let pendingLeaves = [];
+let pendingLeaveTimer = null;
+let processingLeaves = false;
 
 // ==================== 事件监听 ====================
 restartBtn.addEventListener("click", () => {
@@ -141,7 +147,10 @@ restartBtn.addEventListener("click", () => {
             return;
         }
 
-        const message = "在线对战中重新开始需要双方确认。\n你提议重新开始当前棋局，是否发送请求？";
+        const incoming = onlineState?.proposal;
+        const message = incoming && ["restart", "rematch"].includes(incoming.kind) && incoming.by !== onlinePlayerId
+            ? "对方提议重新开始，是否同意？"
+            : "在线对战中重新开始需要双方确认。\n你提议重新开始当前棋局，是否发送请求？";
         if (confirm(message)) {
             sendRestartRequest();
         }
@@ -160,25 +169,22 @@ restartBtn.addEventListener("click", () => {
 boardSizeSelect.addEventListener("change", () => {
     if (isUpdatingBoardSize) return;
 
-    if (isOnlineMode) {
-        if (!onlineRoomCode || !onlinePlayerId) {
-            alert("请先创建或加入房间");
-            isUpdatingBoardSize = true;
-            boardSizeSelect.value = previousBoardSize;
-            isUpdatingBoardSize = false;
-            return;
-        }
-
+    if (isOnlineMode && onlineRoomCode) {
         const newSize = Number(boardSizeSelect.value);
+        boardSizeSelect.value = String(boardSize);
+        if (newSize === boardSize || onlineSyncPending || onlineMutation) return;
         const message = `在线对战中修改棋盘大小需要双方确认。\n你提议将棋盘大小改为 ${newSize}×${newSize}，是否发送请求？`;
         if (confirm(message)) {
-            previousBoardSize = boardSizeSelect.value;
             sendChangeBoardSizeRequest(newSize);
         } else {
             isUpdatingBoardSize = true;
             boardSizeSelect.value = previousBoardSize;
             isUpdatingBoardSize = false;
         }
+        return;
+    }
+    if (isOnlineMode && onlineEntry) {
+        boardSizeSelect.value = previousBoardSize;
         return;
     }
 
@@ -360,7 +366,7 @@ playerColorSelect.addEventListener("change", () => {
     initializeGame();
 });
 leaveRoomBtn.addEventListener("click", async () => {
-    if (isOnlineMode && onlineRoomCode) {
+    if (isOnlineMode && (onlineRoomCode || onlineEntry)) {
         const result = await showConfirmDialog("确定要离开当前房间吗？");
         if (result === "confirm") {
             leaveRoom();
@@ -368,6 +374,10 @@ leaveRoomBtn.addEventListener("click", async () => {
     } else {
         leaveRoom();
     }
+});
+cancelProposalBtn.addEventListener("click", () => {
+    const proposal = onlineState?.proposal;
+    if (proposal?.by === onlinePlayerId) respondToProposal(proposal, "cancel");
 });
 roomCodeInput.addEventListener("input", () => {
     roomCodeInput.value = roomCodeInput.value.toUpperCase();
@@ -386,13 +396,6 @@ function initializeGame() {
     boardSize = Number(boardSizeSelect.value);
     lastPlacedPosition = null;
     isOnlineMyTurn = false;
-    lastPromptedPendingBoardSize = null;
-    boardSizePromptResolver = null;
-    lastPromptedPendingRestart = false;
-    restartPromptResolver = null;
-    lastPromptedPendingUndo = false;
-    undoPromptResolver = null;
-    hasNotifiedNetworkError = false;
 
     previousBoardSize = boardSizeSelect.value;
     previousGameMode = gameModeSelect.value;
@@ -455,6 +458,8 @@ function createEmptyBoard(size) {
 }
 
 function saveGameState() {
+    // 在线棋局以服务端为准，不将其棋谱或身份混入本地对局存档。
+    if (isOnlineMode) return;
     const state = {
         version: "1.0",
         boardSize: boardSize,
@@ -480,6 +485,12 @@ function loadGameState() {
 
         const state = JSON.parse(saved);
         if (!validateRecord(state)) return false;
+        if (state.gameMode === "online") {
+            // 旧版仅保存棋谱而没有保存席位，不能当作在线棋局恢复。
+            clearSavedGameState();
+            gameModeSelect.value = "online";
+            return false;
+        }
         const position = replayMoves(state.boardSize, state.moves);
 
         boardSize = state.boardSize;
@@ -544,9 +555,10 @@ function updateModeSpecificUI() {
         onlinePanel.classList.remove("hidden");
         importBtn.disabled = true;
         importBtn.title = "在线对战模式下不能导入棋谱";
+        if (!onlineToken && !onlineEntry) updateOnlinePanel("idle");
     } else {
         onlinePanel.classList.add("hidden");
-        if (onlineRoomCode) {
+        if (onlineRoomCode || onlineEntry) {
             leaveRoom();
         }
         importBtn.disabled = false;
@@ -642,7 +654,7 @@ function renderRowLabels() {
 
 function getDisplayPlayerForBoard() {
     if (isOnlineMode) {
-        return onlineColor !== null ? onlineColor : currentPlayer;
+        return onlinePhase === "playing" ? onlineColor : null;
     }
     return currentPlayer;
 }
@@ -705,7 +717,7 @@ function createPiece(player, row, col) {
 
 // ==================== 核心游戏逻辑 ====================
 function handleMove(row, col) {
-    if (aiThinking || gameOver) return;
+    if (aiThinking || gameOver || (isOnlineMode && (onlineSyncPending || onlineMutation))) return;
 
     if (isOnlineMode && onlinePhase === "color_selection") {
         alert("请先选择棋子颜色！");
@@ -864,6 +876,11 @@ function updateAlphaZeroStatus() {
 function updateTurnText() {
     const isAlphaZero = gameModeSelect.value === "ai" && aiDifficultySelect.value === DIFFICULTY_ALPHAZERO;
     updateAlphaZeroStatus();
+    if (isOnlineMode && onlineSyncPending) {
+        turnText.textContent = "在线对战：正在连接房间...";
+        moveCountText.textContent = "";
+        return;
+    }
     if (isReplayMode || gameOver) {
         // 终局保留结束提示，但仍根据自动补齐后的棋盘更新可下点数量。
         if (isReplayMode) turnText.textContent = `回放中：第 ${replayIndex} / ${moveHistory.length} 步`;
@@ -1476,108 +1493,165 @@ function resumeGameFromReplay() {
 }
 
 // ==================== 在线对战 ====================
-function showConfirmDialog(message) {
-    return new Promise((resolve) => {
-        confirmMessage.textContent = message;
-        confirmTitle.textContent = "提示";
-        confirmModal.classList.remove("hidden");
+function saveOnlineSession() {
+    try {
+        const session = onlineEntry || { code: onlineRoomCode, playerId: onlinePlayerId, token: onlineToken };
+        sessionStorage.setItem(ONLINE_SESSION_KEY, JSON.stringify(session));
+    } catch { /* Storage is optional; the current page can still play. */ }
+}
 
-        const cleanup = () => {
+function clearOnlineSession() {
+    try { sessionStorage.removeItem(ONLINE_SESSION_KEY); } catch { /* ignore */ }
+}
+
+function restoreOnlineSession() {
+    let session;
+    try { session = JSON.parse(sessionStorage.getItem(ONLINE_SESSION_KEY)); }
+    catch { clearOnlineSession(); return false; }
+    if (!session) return false;
+    const validCode = code => typeof code === "string" && /^[A-HJ-NP-Z2-9]{6}$/.test(code);
+    const validToken = token => typeof token === "string" && /^[a-f0-9]{64}$/.test(token);
+    const entry = session.kind === "entry" && validToken(session.entryKey) &&
+        (session.path === "/create-room" && BOARD_SIZES.includes(session.boardSize) ||
+            session.path === "/join-room" && validCode(session.code));
+    if (!entry && (!validCode(session.code) || typeof session.playerId !== "string" || !session.playerId || !validToken(session.token))) {
+        clearOnlineSession();
+        return false;
+    }
+    gameModeSelect.value = "online";
+    initializeGame();
+    if (entry) {
+        onlineEntry = session;
+        showEntryPending();
+        attemptOnlineEntry(session);
+    } else {
+        onlineRoomCode = session.code;
+        onlinePlayerId = session.playerId;
+        onlineToken = session.token;
+        updateOnlinePanel("waiting");
+        setOnlineSyncPending(true);
+        onlineStatus.textContent = "正在恢复房间...";
+        startOnlinePolling();
+        pollServerState();
+    }
+    return true;
+}
+
+function refreshOnlineControls() {
+    const blocked = isOnlineMode && (onlineSyncPending || !!onlineMutation || !!onlineEntry);
+    for (const control of [boardSizeSelect, restartBtn, undoBtn, playAgainBtn]) control.disabled = blocked;
+    if (blocked) {
+        chooseBlackBtn.disabled = true;
+        chooseWhiteBtn.disabled = true;
+    }
+    const ownsProposal = onlineState?.proposal?.by === onlinePlayerId && !!onlineState?.proposal;
+    cancelProposalBtn.classList.toggle("hidden", !ownsProposal);
+    cancelProposalBtn.disabled = blocked;
+}
+
+function setOnlineSyncPending(pending) {
+    onlineSyncPending = pending;
+    if (pending) {
+        isOnlineMyTurn = false;
+        dismissProposalPrompt();
+        updateTurnText();
+    }
+    refreshOnlineControls();
+}
+
+function showConfirmDialog(message) {
+    activeConfirm?.finish("dismiss");
+    return new Promise(resolve => {
+        const dialog = { finish(result) {
+            if (activeConfirm !== dialog) return;
+            activeConfirm = null;
             confirmModal.classList.add("hidden");
             confirmOkBtn.onclick = null;
             confirmCancelBtn.onclick = null;
             confirmModal.onclick = null;
-        };
-
-        confirmOkBtn.onclick = () => {
-            cleanup();
-            resolve("confirm");
-        };
-
-        confirmCancelBtn.onclick = () => {
-            cleanup();
-            resolve("cancel");
-        };
-
-        confirmModal.onclick = (event) => {
-            if (event.target === confirmModal) {
-                cleanup();
-                resolve("dismiss");
-            }
-        };
+            resolve(result);
+        } };
+        activeConfirm = dialog;
+        confirmMessage.textContent = message;
+        confirmTitle.textContent = "提示";
+        confirmModal.classList.remove("hidden");
+        confirmOkBtn.onclick = () => dialog.finish("confirm");
+        confirmCancelBtn.onclick = () => dialog.finish("cancel");
+        confirmModal.onclick = event => { if (event.target === confirmModal) dialog.finish("dismiss"); };
     });
 }
 
-async function apiRequest(path, method, body) {
+async function apiRequest(path, method, body, token = onlineToken) {
     const headers = { "Content-Type": "application/json" };
-    if (onlineToken && path !== "/create-room" && path !== "/join-room") {
-        headers.Authorization = "Bearer " + onlineToken;
-    }
+    if (token && path !== "/create-room" && path !== "/join-room") headers.Authorization = "Bearer " + token;
     let response;
     try {
-        // API 与页面使用同一目录，兼容本机根路径和反向代理的 /chess/。
         const url = new URL("." + path, location.href);
         response = await fetch(url, {
             method, headers, mode: "same-origin", credentials: "omit", redirect: "error",
-            signal: AbortSignal.timeout(10000),
-            body: body ? JSON.stringify(body) : undefined
+            signal: AbortSignal.timeout(10000), body: body ? JSON.stringify(body) : undefined
         });
-    } catch (networkError) {
+    } catch {
         throw new Error(`无法连接到服务器 (${location.origin})`);
     }
-
-    const text = await response.text();
-    let data = null;
-    try {
-        data = text ? JSON.parse(text) : null;
-    } catch (parseError) {
-        throw new Error(`服务器返回了无法识别的响应：${text.slice(0, 100)}`);
+    const raw = await response.text();
+    let data;
+    try { data = JSON.parse(raw); }
+    catch {
+        const error = new Error("服务器返回了无法识别的响应");
+        error.unrecognized = true;
+        error.status = response.status;
+        throw error;
     }
-
     if (!response.ok) {
-        throw new Error(data && data.error ? data.error : `请求失败 ${response.status}`);
+        const error = new Error(data?.error || `请求失败 ${response.status}`);
+        error.status = response.status;
+        throw error;
     }
-
     return data;
+}
+
+function roomGone(error) {
+    return (error.status === 404 && error.message === "房间不存在") ||
+        (error.status === 403 && error.message === "未授权");
+}
+
+function validRoomState(state) {
+    return state && state.code === onlineRoomCode && Number.isInteger(state.revision) &&
+        Number.isInteger(state.round) && BOARD_SIZES.includes(state.boardSize) &&
+        Array.isArray(state.players) && Array.isArray(state.moveHistory) && Array.isArray(state.board);
 }
 
 function startOnlinePolling() {
     stopOnlinePolling();
-    onlinePollingTimer = setInterval(pollServerState, 500);
+    onlinePollingTimer = setInterval(() => pollServerState(false), 500);
 }
 
 function stopOnlinePolling() {
-    if (onlinePollingTimer) {
-        clearInterval(onlinePollingTimer);
-        onlinePollingTimer = null;
-    }
+    if (onlinePollingTimer) clearInterval(onlinePollingTimer);
+    onlinePollingTimer = null;
 }
 
-async function pollServerState() {
-    if (!onlineRoomCode || !onlineToken || pollingToken === onlineToken) return;
+async function pollServerState(force = true) {
+    if (!onlineRoomCode || !onlineToken || pollingToken === onlineToken || (!force && Date.now() < retryPollAt)) return;
     const token = onlineToken;
     pollingToken = token;
     try {
-        const state = await apiRequest(`/room-state?room=${onlineRoomCode}`, "GET");
-        if (onlineToken === token) applyServerState(state);
+        const state = await apiRequest(`/room-state?room=${onlineRoomCode}`, "GET", undefined, token);
+        if (onlineToken !== token) return;
+        if (!validRoomState(state)) throw new Error("房间状态格式异常");
+        pollFailures = 0;
+        retryPollAt = 0;
+        setOnlineSyncPending(false);
+        applyServerState(state);
     } catch (error) {
         if (onlineToken !== token) return;
-        console.error(error);
-        const msg = error.message || "";
-        // 判断是否为网络断开（无法连接服务器）
-        if (
-            msg.includes("fetch") ||
-            msg.includes("NetworkError") ||
-            msg.includes("无法连接") ||
-            msg.includes("Failed to fetch") ||
-            msg.includes("network") ||
-            error instanceof TypeError
-        ) {
-            handleNetworkError();
-        } else if (msg.includes("404") || msg.includes("房间不存在") || msg.includes("未授权")) {
-            handleLeftRoom("你已离开房间或房间已解散");
-        } else {
-            onlineStatus.textContent = "同步失败，请检查网络";
+        if (roomGone(error)) handleLeftRoom("你已离开房间或房间已解散");
+        else {
+            pollFailures++;
+            retryPollAt = Date.now() + Math.min(10000, 500 * 2 ** Math.min(pollFailures, 5));
+            setOnlineSyncPending(true);
+            onlineStatus.textContent = "房间同步失败，正在重连...";
         }
     } finally {
         if (pollingToken === token) pollingToken = null;
@@ -1585,635 +1659,313 @@ async function pollServerState() {
 }
 
 function createRoom() {
-    const boardSizeValue = Number(boardSizeSelect.value);
-
-    apiRequest("/create-room", "POST", { boardSize: boardSizeValue })
-        .then((data) => {
-            joinServerRoom(data.code, true);
-        })
-        .catch((error) => {
-            onlineStatus.textContent = error.message;
-        });
+    return beginOnlineEntry("/create-room", { boardSize: Number(boardSizeSelect.value) });
 }
 
 function joinRoom() {
     const code = roomCodeInput.value.trim().toUpperCase();
-    if (code.length !== ROOM_CODE_LENGTH) {
-        onlineStatus.textContent = `请输入 ${ROOM_CODE_LENGTH} 位房间号`;
+    if (!/^[A-HJ-NP-Z2-9]{6}$/.test(code)) {
+        onlineStatus.textContent = `请输入 ${ROOM_CODE_LENGTH} 位有效房间号`;
         return;
     }
-    joinServerRoom(code, false);
+    return joinServerRoom(code);
 }
 
-function joinServerRoom(code, isHost) {
-    apiRequest("/join-room", "POST", { code })
-        .then((data) => {
-            hasNotifiedNetworkError = false;
-            onlineRoomCode = code;
-            onlinePlayerId = data.playerId;
-            onlineToken = data.playerToken;
-            onlineColor = data.color; // 此时为 null
-            isOnlineMode = true;
+function joinServerRoom(code) {
+    return beginOnlineEntry("/join-room", { code });
+}
 
-            boardSize = data.boardSize;
-            boardSizeSelect.value = String(boardSize);
+function showEntryPending() {
+    createRoomBtn.disabled = joinRoomBtn.disabled = roomCodeInput.disabled = true;
+    leaveRoomBtn.classList.remove("hidden");
+    setOnlineSyncPending(true);
+    onlineStatus.textContent = "正在进入房间...";
+}
 
-            startOnlinePolling();
-            pollServerState();
+function beginOnlineEntry(path, data) {
+    if (!isOnlineMode || onlineEntry || onlineToken) return;
+    if (pendingLeaves.length) {
+        onlineStatus.textContent = "正在确认离开旧房间，请稍候...";
+        processPendingLeaves();
+        return;
+    }
+    const entryKey = Array.from(crypto.getRandomValues(new Uint8Array(32)), n => n.toString(16).padStart(2, "0")).join("");
+    const entry = { kind: "entry", path, entryKey, ...data };
+    onlineEntry = entry;
+    saveOnlineSession();
+    showEntryPending();
+    return attemptOnlineEntry(entry);
+}
 
-            const phase = data.phase || "waiting";
-            if (phase === "waiting") {
-                onlineStatus.textContent = isHost ? "房间已创建，分享房间号给对手" : "已加入房间，等待对手...";
-                updateOnlinePanel("waiting");
-            } else if (phase === "color_selection") {
-                onlineStatus.textContent = "等待双方选择颜色...";
-                updateOnlinePanel("color_selection", { players: [] });
-            } else {
-                onlineStatus.textContent = "对局进行中";
-                updateOnlinePanel("playing");
-            }
-        })
-        .catch((error) => {
+async function attemptOnlineEntry(entry, failures = 0) {
+    try {
+        const { kind, path, ...body } = entry;
+        const data = await apiRequest(path, "POST", body, null);
+        const credentials = { code: data.code, playerId: data.playerId, token: data.playerToken };
+        if (onlineEntry !== entry || !isOnlineMode) {
+            // A switch of mode/exit may have happened while the request was in flight.
+            await queueLeave(credentials);
+            return;
+        }
+        onlineEntry = null;
+        onlineRoomCode = credentials.code;
+        onlinePlayerId = credentials.playerId;
+        onlineToken = credentials.token;
+        onlineState = null;
+        saveOnlineSession();
+        updateOnlinePanel("waiting");
+        onlineStatus.textContent = "正在同步房间...";
+        startOnlinePolling();
+        return pollServerState();
+    } catch (error) {
+        if (onlineEntry !== entry) return;
+        if ([400, 401, 403, 404, 405, 415].includes(error.status) || (error.unrecognized && error.status < 300)) {
+            onlineEntry = null;
+            clearOnlineSession();
+            setOnlineSyncPending(false);
+            updateOnlinePanel("idle");
             onlineStatus.textContent = error.message;
-        });
+        } else {
+            onlineStatus.textContent = "未能进入房间，正在重试...";
+            onlineEntryTimer = setTimeout(() => {
+                onlineEntryTimer = null;
+                if (onlineEntry === entry) attemptOnlineEntry(entry, failures + 1);
+            }, Math.min(15000, 1000 * 2 ** Math.min(failures, 4)));
+        }
+    }
 }
 
-function sendOnlineMove(row, col) {
-    if (!onlineRoomCode || !onlinePlayerId) return;
-
-    apiRequest("/move", "POST", {
-        code: onlineRoomCode,
-        playerId: onlinePlayerId,
-        row,
-        col
-    })
-        .then((data) => {
-            applyServerState(data.state);
-        })
-        .catch((error) => {
-            alert(error.message);
-        });
+async function sendOnlineAction(path, data, checkRevision = true) {
+    if (!onlineToken || !onlineState || onlineSyncPending || onlineMutation) return false;
+    const token = onlineToken;
+    const mutation = { token };
+    onlineMutation = mutation;
+    refreshOnlineControls();
+    try {
+        const body = { code: onlineRoomCode, playerId: onlinePlayerId, ...data };
+        if (checkRevision) body.expectedRevision = onlineState.revision;
+        const response = await apiRequest(path, "POST", body, token);
+        if (onlineToken !== token) return false;
+        if (!validRoomState(response?.state)) throw new Error("房间状态格式异常");
+        applyServerState(response.state);
+        return true;
+    } catch (error) {
+        if (onlineToken === token) {
+            if (!error.status || error.unrecognized || error.status === 429 || error.status >= 500) {
+                setOnlineSyncPending(true);
+                onlineStatus.textContent = "操作结果未确认，正在重连...";
+            } else if (roomGone(error)) handleLeftRoom("你已离开房间或房间已解散");
+            else alert(error.message);
+        }
+        return false;
+    } finally {
+        if (onlineMutation === mutation) {
+            onlineMutation = null;
+            if (onlineState && !onlineSyncPending) updateOnlinePanel(onlinePhase, onlineState);
+            refreshOnlineControls();
+            if (onlineToken === token && !onlineSyncPending) {
+                // Keep the status/proposal from the latest snapshot (also after a rejected action).
+                if (onlineState) updateOnlineStatus(onlineState);
+                pollServerState();
+            }
+        }
+    }
 }
 
-function sendRematchRequest() {
-    if (!onlineRoomCode || !onlinePlayerId) return;
-
-    apiRequest("/rematch", "POST", {
-        code: onlineRoomCode,
-        playerId: onlinePlayerId
-    })
-        .then((data) => {
-            applyServerState(data.state);
-        })
-        .catch((error) => {
-            alert(error.message);
-        });
+const proposalRoutes = { resize: "/change-board-size", restart: "/restart", undo: "/undo", rematch: "/rematch" };
+function respondToProposal(proposal, action) {
+    if (onlineState?.proposal?.id !== proposal.id) return false;
+    return sendOnlineAction(proposalRoutes[proposal.kind], { action, proposalId: proposal.id }, false);
 }
 
-function sendChangeBoardSizeRequest(newSize) {
-    if (!onlineRoomCode || !onlinePlayerId) return;
-
-    stopOnlinePolling();
-    apiRequest("/change-board-size", "POST", {
-        code: onlineRoomCode,
-        playerId: onlinePlayerId,
-        boardSize: newSize,
-        action: "propose"
-    })
-        .then((data) => {
-            applyServerState(data.state);
-            startOnlinePolling();
-        })
-        .catch((error) => {
-            alert(error.message);
-            startOnlinePolling();
-        });
+function proposeOnline(kind, extra = {}) {
+    const current = onlineState?.proposal;
+    if (current) {
+        const resetKinds = ["rematch", "restart"];
+        if (resetKinds.includes(kind) && resetKinds.includes(current.kind) && current.by !== onlinePlayerId) {
+            return respondToProposal(current, "approve");
+        }
+        if (current.by !== onlinePlayerId || current.kind !== kind) alert("已有待处理的提议，请先处理");
+        return false;
+    }
+    return sendOnlineAction(proposalRoutes[kind], { action: "propose", ...extra });
 }
 
-function sendCancelBoardSizeChangeRequest() {
-    if (!onlineRoomCode || !onlinePlayerId) return;
+function sendOnlineMove(row, col) { return sendOnlineAction("/move", { row, col }); }
+function sendRematchRequest() { return proposeOnline("rematch"); }
+function sendChangeBoardSizeRequest(boardSize) { return proposeOnline("resize", { boardSize }); }
+function sendRestartRequest() { return proposeOnline("restart"); }
+function sendUndoRequest() { return proposeOnline("undo"); }
 
-    stopOnlinePolling();
-    apiRequest("/cancel-board-size-change", "POST", {
-        code: onlineRoomCode,
-        playerId: onlinePlayerId
-    })
-        .then((data) => {
-            applyServerState(data.state);
-            startOnlinePolling();
-        })
-        .catch((error) => {
-            alert(error.message);
-            startOnlinePolling();
-        });
+function dismissProposalPrompt() {
+    const prompt = activeProposalPrompt;
+    activeProposalPrompt = null;
+    if (prompt && activeConfirm === prompt.dialog) prompt.dialog.finish("dismiss");
 }
 
-function sendRestartRequest() {
-    if (!onlineRoomCode || !onlinePlayerId) return;
-
-    stopOnlinePolling();
-    apiRequest("/restart", "POST", {
-        code: onlineRoomCode,
-        playerId: onlinePlayerId,
-        action: "propose"
-    })
-        .then((data) => {
-            applyServerState(data.state);
-            startOnlinePolling();
-        })
-        .catch((error) => {
-            alert(error.message);
-            startOnlinePolling();
-        });
+function syncProposalPrompt(proposal) {
+    if (activeProposalPrompt && activeProposalPrompt.id !== proposal?.id) dismissProposalPrompt();
+    if (!proposal || proposal.by === onlinePlayerId || proposal.kind === "rematch" ||
+        activeProposalPrompt || activeConfirm || onlineSyncPending || onlineMutation) return;
+    const text = { resize: `将棋盘大小改为 ${proposal.boardSize}×${proposal.boardSize}`,
+        restart: "重新开始当前棋局", undo: "悔掉上一步" }[proposal.kind];
+    const token = onlineToken;
+    const result = showConfirmDialog(`对方提议${text}，是否同意？`);
+    const prompt = { id: proposal.id, dialog: activeConfirm };
+    activeProposalPrompt = prompt;
+    result.then(async choice => {
+        if (activeProposalPrompt !== prompt || onlineToken !== token || onlineState?.proposal?.id !== proposal.id) return;
+        if (choice === "confirm" || choice === "cancel") await respondToProposal(proposal, choice === "confirm" ? "approve" : "reject");
+    }).finally(() => { if (activeProposalPrompt === prompt) activeProposalPrompt = null; });
 }
 
-function sendApproveRestartRequest() {
-    if (!onlineRoomCode || !onlinePlayerId) return;
-
-    stopOnlinePolling();
-    apiRequest("/restart", "POST", {
-        code: onlineRoomCode,
-        playerId: onlinePlayerId,
-        action: "approve"
-    })
-        .then((data) => {
-            applyServerState(data.state);
-            startOnlinePolling();
-        })
-        .catch((error) => {
-            alert(error.message);
-            startOnlinePolling();
-        });
-}
-
-function sendRejectRestartRequest() {
-    if (!onlineRoomCode || !onlinePlayerId) return;
-
-    stopOnlinePolling();
-    apiRequest("/restart", "POST", {
-        code: onlineRoomCode,
-        playerId: onlinePlayerId,
-        action: "reject"
-    })
-        .then((data) => {
-            applyServerState(data.state);
-            startOnlinePolling();
-        })
-        .catch((error) => {
-            alert(error.message);
-            startOnlinePolling();
-        });
-}
-
-function sendUndoRequest() {
-    if (!onlineRoomCode || !onlinePlayerId) return;
-
-    stopOnlinePolling();
-    apiRequest("/undo", "POST", {
-        code: onlineRoomCode,
-        playerId: onlinePlayerId,
-        action: "propose"
-    })
-        .then((data) => {
-            applyServerState(data.state);
-            startOnlinePolling();
-        })
-        .catch((error) => {
-            alert(error.message);
-            startOnlinePolling();
-        });
-}
-
-function sendApproveUndoRequest() {
-    if (!onlineRoomCode || !onlinePlayerId) return;
-
-    stopOnlinePolling();
-    apiRequest("/undo", "POST", {
-        code: onlineRoomCode,
-        playerId: onlinePlayerId,
-        action: "approve"
-    })
-        .then((data) => {
-            applyServerState(data.state);
-            startOnlinePolling();
-        })
-        .catch((error) => {
-            alert(error.message);
-            startOnlinePolling();
-        });
-}
-
-function sendRejectUndoRequest() {
-    if (!onlineRoomCode || !onlinePlayerId) return;
-
-    stopOnlinePolling();
-    apiRequest("/undo", "POST", {
-        code: onlineRoomCode,
-        playerId: onlinePlayerId,
-        action: "reject"
-    })
-        .then((data) => {
-            applyServerState(data.state);
-            startOnlinePolling();
-        })
-        .catch((error) => {
-            alert(error.message);
-            startOnlinePolling();
-        });
+function updateOnlineStatus(state) {
+    const proposal = state.proposal;
+    if (proposal) {
+        const mine = proposal.by === onlinePlayerId;
+        const text = { resize: `改为 ${proposal.boardSize}×${proposal.boardSize}`, restart: "重新开始", undo: "悔棋", rematch: "再来一局" }[proposal.kind];
+        onlineStatus.textContent = mine ? `已提议${text}，等待对方同意...` : `对方提议${text}，等待你确认...`;
+    }
+    if (state.players.some(p => p.id !== onlinePlayerId && !p.connected)) {
+        onlineStatus.textContent += "（对手暂时离线，等待重连）";
+    }
 }
 
 function applyServerState(state) {
-    if (!state) return;
-
-    // ==================== 保存旧状态 ====================
-    const oldBoard = board.map((row) => [...row]);
-    const oldMoveHistory = moveHistory.slice();
-    const oldBoardSize = boardSize;
+    if (!state || !onlineToken || state.code !== onlineRoomCode || !Number.isInteger(state.revision) ||
+        state.revision < (onlineState?.revision ?? -1)) return;
+    if (!state.players.some(p => p.id === onlinePlayerId)) {
+        handleLeftRoom("你已离开房间或房间已解散");
+        return;
+    }
     const oldPhase = onlinePhase;
+    const oldColor = onlineColor;
     const wasGameOver = gameOver;
-
-    // ==================== 更新全局变量 ====================
-    if (state.code) {
-        onlineRoomCode = state.code;
-    }
-    onlineColor = state.myColor;
-
-    boardSize = state.boardSize;
-    board = (state.board || []).map((row) => [...row]);
-    currentPlayer = state.currentPlayer;
-    gameOver = !!state.gameOver;
-    moveHistory = (state.moveHistory || []).map((move) => ({ ...move }));
-    isOnlineMyTurn = currentPlayer === onlineColor;
-    onlinePhase = state.phase || "waiting";
-
-    // ==================== 离开检测 ====================
-    if (isOnlineMode && onlineRoomCode && onlinePlayerId) {
-        const players = state.players || [];
-        const playerInRoom = players.some((p) => p.id === onlinePlayerId);
-
-        if (!playerInRoom) {
-            handleLeftRoom("你已离开房间或房间已解散");
-            return;
-        }
-
-        // 检测对方是否离开：只剩自己一人，且阶段从非 waiting 变为 waiting
-        if (players.length === 1 && state.phase === "waiting" && oldPhase !== "waiting") {
-            // 判断当前玩家是否是房主
-            if (state.hostId === onlinePlayerId) {
-                handleOpponentLeft(); // 房主：房客离开，保留房间
-            } else {
-                handleLeftRoom("对手已离开房间"); // 房客：房主离开，解散房间
-            }
-            return;
-        }
-    }
-
-    // ==================== 检测变化 ====================
-    let boardChanged = false;
-    if (boardSize !== oldBoardSize) {
-        boardChanged = true;
-    } else {
-        for (let r = 0; r < boardSize; r++) {
-            for (let c = 0; c < boardSize; c++) {
-                if (oldBoard[r][c] !== board[r][c]) {
-                    boardChanged = true;
-                    break;
-                }
-            }
-            if (boardChanged) break;
-        }
-    }
-
-    const movesChanged =
-        moveHistory.length !== oldMoveHistory.length ||
-        (moveHistory.length > 0 &&
-            oldMoveHistory.length > 0 &&
-            (moveHistory[moveHistory.length - 1].row !== oldMoveHistory[oldMoveHistory.length - 1].row ||
-                moveHistory[moveHistory.length - 1].col !== oldMoveHistory[oldMoveHistory.length - 1].col ||
-                moveHistory[moveHistory.length - 1].player !== oldMoveHistory[oldMoveHistory.length - 1].player));
-
-    if (moveHistory.length > oldMoveHistory.length && !isReplayMode) {
-        const last = moveHistory[moveHistory.length - 1];
+    const movesChanged = moveHistory.length !== state.moveHistory.length || moveHistory.some((m, i) => {
+        const n = state.moveHistory[i];
+        return !n || m.row !== n.row || m.col !== n.col || m.player !== n.player;
+    });
+    const boardChanged = boardSize !== state.boardSize || board.some((row, r) => row.some((v, c) => v !== state.board[r][c]));
+    if (state.moveHistory.length > moveHistory.length) {
+        const last = state.moveHistory.at(-1);
         lastPlacedPosition = { row: last.row, col: last.col };
-    } else {
-        lastPlacedPosition = null;
-    }
-
+    } else lastPlacedPosition = null;
+    onlineState = state;
+    onlineColor = state.myColor;
+    onlinePhase = state.phase;
+    boardSize = state.boardSize;
+    board = state.board.map(row => [...row]);
+    currentPlayer = state.currentPlayer;
+    gameOver = state.gameOver;
+    moveHistory = state.moveHistory.map(move => ({ ...move }));
+    isOnlineMyTurn = !onlineSyncPending && !gameOver && currentPlayer === onlineColor;
     const newResult = gameOver && (!wasGameOver || boardChanged || movesChanged);
-    if (boardChanged || movesChanged || newResult) {
-        renderBoard(newResult);
-    }
-
+    if (boardChanged || movesChanged || newResult || oldColor !== onlineColor || oldPhase !== onlinePhase) renderBoard(newResult);
     updateTurnText();
-    updateEvaluation();
-    updateHistoryList();
+    if (boardChanged || movesChanged || oldColor !== onlineColor || oldPhase !== onlinePhase) updateEvaluation();
+    if (movesChanged) updateHistoryList();
+    boardSizeSelect.value = previousBoardSize = String(boardSize);
+    updateOnlinePanel(onlinePhase, state);
+    updateOnlineStatus(state);
+    if (gameOver) {
+        const result = state.winner === 0 ? "平局！" : `${PLAYER_NAMES[state.winner]}获胜！`;
+        turnText.textContent = `游戏结束：${result}`;
+        if (newResult) showGameResult(state.winner, true);
+        if (state.proposal?.kind === "rematch" && state.proposal.by === onlinePlayerId) resultText.textContent = `${result}\n等待对方同意再来一局...`;
+        else resultText.textContent = result;
+    } else overlay.classList.add("hidden");
+    refreshOnlineControls();
+    syncProposalPrompt(state.proposal);
+    if (state.players.length === 1 && oldPhase !== "waiting") alert("对手已离开房间");
+}
 
-    const pendingSize = state.pendingBoardSize;
-    const hasBoardSizeVoted =
-        pendingSize !== null && pendingSize !== undefined && (state.boardSizeVotes || []).includes(onlinePlayerId);
-    const isProposalOwner =
-        pendingSize !== null && pendingSize !== undefined && state.boardSizeProposalBy === onlinePlayerId;
+function savePendingLeaves() {
+    try {
+        if (pendingLeaves.length) sessionStorage.setItem(ONLINE_LEAVES_KEY, JSON.stringify(pendingLeaves));
+        else sessionStorage.removeItem(ONLINE_LEAVES_KEY);
+    } catch { /* Room expiry still releases abandoned seats. */ }
+}
 
-    if (pendingSize !== null && pendingSize !== undefined) {
-        isUpdatingBoardSize = true;
-        boardSizeSelect.value = String(pendingSize);
-        isUpdatingBoardSize = false;
-    } else {
-        isUpdatingBoardSize = true;
-        boardSizeSelect.value = String(boardSize);
-        isUpdatingBoardSize = false;
-    }
+function restorePendingLeaves() {
+    try {
+        const saved = JSON.parse(sessionStorage.getItem(ONLINE_LEAVES_KEY));
+        const validKey = key => typeof key === "string" && /^[a-f0-9]{64}$/.test(key);
+        if (Array.isArray(saved)) pendingLeaves = saved.filter(p => p && (validKey(p.entryKey) ||
+            typeof p.code === "string" && /^[A-HJ-NP-Z2-9]{6}$/.test(p.code) && typeof p.playerId === "string" && validKey(p.token)));
+    } catch { /* ignore */ }
+    if (pendingLeaves.length) processPendingLeaves();
+}
 
-    const isRestartProposalOwner = state.pendingRestart && state.restartProposalBy === onlinePlayerId;
-    const isUndoProposalOwner = state.pendingUndo && state.undoProposalBy === onlinePlayerId;
+function queueLeave(credentials) {
+    if (!credentials.entryKey && (!credentials.code || !credentials.token || !credentials.playerId)) return;
+    const key = credentials.entryKey || credentials.token;
+    if (!pendingLeaves.some(p => (p.entryKey || p.token) === key)) pendingLeaves.push(credentials);
+    savePendingLeaves();
+    if (isOnlineMode && !onlineToken && !onlineEntry) updateOnlinePanel("idle");
+    return processPendingLeaves();
+}
 
-    handleBoardSizeVotePrompt(state);
-    handleRestartVotePrompt(state);
-    handleUndoVotePrompt(state);
-
-    if (state.gameOver) {
-        if (newResult || !overlay.classList.contains("hidden")) {
-            handleOnlineGameOver({ winner: state.winner ?? 0 }, newResult);
-            if ((state.rematchVotes || []).includes(onlinePlayerId)) {
-                resultText.textContent = `${resultText.textContent}\n等待对方同意再来一局...`;
-                onlineStatus.textContent = "已请求再来一局，等待对方同意...";
+async function processPendingLeaves() {
+    if (processingLeaves) return;
+    processingLeaves = true;
+    if (pendingLeaveTimer !== null) clearTimeout(pendingLeaveTimer);
+    pendingLeaveTimer = null;
+    try {
+        for (const credentials of [...pendingLeaves]) {
+            try {
+                if (credentials.entryKey) await apiRequest("/cancel-entry", "POST", { entryKey: credentials.entryKey }, null);
+                else await apiRequest("/leave-room", "POST", { code: credentials.code, playerId: credentials.playerId }, credentials.token);
+            } catch (error) {
+                if (!roomGone(error)) continue;
             }
+            pendingLeaves = pendingLeaves.filter(p => p !== credentials);
+            savePendingLeaves();
         }
-    } else {
-        overlay.classList.add("hidden");
-        const phase = state.phase || "playing";
-        updateOnlinePanel(phase, state); // 传递 state 以便更新颜色选择 UI
+    } finally {
+        processingLeaves = false;
+        if (pendingLeaves.length) pendingLeaveTimer = setTimeout(processPendingLeaves, 5000);
+        if (isOnlineMode && !onlineEntry && !onlineToken) updateOnlinePanel("idle");
     }
-
-    if (pendingSize !== null && pendingSize !== undefined && isProposalOwner) {
-        onlineStatus.textContent = `已提议改为 ${pendingSize}×${pendingSize}，等待对方确认...`;
-    } else if (pendingSize !== null && pendingSize !== undefined && !isProposalOwner) {
-        onlineStatus.textContent = `对方提议改为 ${pendingSize}×${pendingSize}，等待你确认...`;
-    }
-
-    if (state.pendingRestart && isRestartProposalOwner) {
-        onlineStatus.textContent = "已提议重新开始，等待对方确认...";
-    } else if (state.pendingRestart && !isRestartProposalOwner) {
-        onlineStatus.textContent = "对方提议重新开始，等待你确认...";
-    }
-
-    if (state.pendingUndo && isUndoProposalOwner) {
-        onlineStatus.textContent = "已提议悔棋，等待对方确认...";
-    } else if (state.pendingUndo && !isUndoProposalOwner) {
-        onlineStatus.textContent = "对方提议悔棋，等待你确认...";
-    }
-
-    saveGameState();
 }
 
-function handleRestartVotePrompt(state) {
-    if (!isOnlineMode || !state.pendingRestart) {
-        lastPromptedPendingRestart = false;
-        restartPromptResolver = null;
-        return;
-    }
-
-    const hasVoted = (state.restartVotes || []).includes(onlinePlayerId);
-    const isProposalOwner = state.restartProposalBy === onlinePlayerId;
-    if (hasVoted || isProposalOwner) {
-        return;
-    }
-
-    if (restartPromptResolver || lastPromptedPendingRestart) {
-        return;
-    }
-
-    lastPromptedPendingRestart = true;
-    restartPromptResolver = true;
-    showConfirmDialog("对方提议重新开始当前棋局，是否同意？")
-        .then((result) => {
-            if (result === "confirm") {
-                sendApproveRestartRequest();
-            } else if (result === "cancel") {
-                sendRejectRestartRequest();
-            } else if (result === "dismiss") {
-                lastPromptedPendingRestart = false;
-            }
-        })
-        .finally(() => {
-            restartPromptResolver = null;
-        });
-}
-
-function handleUndoVotePrompt(state) {
-    if (!isOnlineMode || !state.pendingUndo) {
-        lastPromptedPendingUndo = false;
-        undoPromptResolver = null;
-        return;
-    }
-
-    const hasVoted = (state.undoVotes || []).includes(onlinePlayerId);
-    const isProposalOwner = state.undoProposalBy === onlinePlayerId;
-    if (hasVoted || isProposalOwner) {
-        return;
-    }
-
-    if (undoPromptResolver || lastPromptedPendingUndo) {
-        return;
-    }
-
-    lastPromptedPendingUndo = true;
-    undoPromptResolver = true;
-    showConfirmDialog("对方提议悔掉上一步，是否同意？")
-        .then((result) => {
-            if (result === "confirm") {
-                sendApproveUndoRequest();
-            } else if (result === "cancel") {
-                sendRejectUndoRequest();
-            } else if (result === "dismiss") {
-                lastPromptedPendingUndo = false;
-            }
-        })
-        .finally(() => {
-            undoPromptResolver = null;
-        });
-}
-
-function handleBoardSizeVotePrompt(state) {
-    if (!isOnlineMode || state.pendingBoardSize === null || state.pendingBoardSize === undefined) {
-        lastPromptedPendingBoardSize = null;
-        boardSizePromptResolver = null;
-        return;
-    }
-
-    const hasVoted = (state.boardSizeVotes || []).includes(onlinePlayerId);
-    const isProposalOwner = state.boardSizeProposalBy === onlinePlayerId;
-    if (hasVoted || isProposalOwner) {
-        return;
-    }
-
-    if (boardSizePromptResolver || state.pendingBoardSize === lastPromptedPendingBoardSize) {
-        return;
-    }
-
-    lastPromptedPendingBoardSize = state.pendingBoardSize;
-    boardSizePromptResolver = true;
-    showConfirmDialog(`对方提议将棋盘大小改为 ${state.pendingBoardSize}×${state.pendingBoardSize}，是否同意？`)
-        .then((result) => {
-            if (result === "confirm") {
-                apiRequest("/change-board-size", "POST", {
-                    code: onlineRoomCode,
-                    playerId: onlinePlayerId,
-                    boardSize: state.pendingBoardSize,
-                    action: "approve"
-                })
-                    .then((data) => {
-                        applyServerState(data.state);
-                    })
-                    .catch((error) => {
-                        alert(error.message);
-                    });
-            } else if (result === "cancel") {
-                apiRequest("/change-board-size", "POST", {
-                    code: onlineRoomCode,
-                    playerId: onlinePlayerId,
-                    boardSize: state.pendingBoardSize,
-                    action: "reject"
-                })
-                    .then((data) => {
-                        applyServerState(data.state);
-                    })
-                    .catch((error) => {
-                        alert(error.message);
-                    });
-            } else if (result === "dismiss") {
-                lastPromptedPendingBoardSize = null;
-            }
-        })
-        .finally(() => {
-            boardSizePromptResolver = null;
-        });
-}
-
-function handleOnlineGameOver(message, waitForAutoFill) {
-    gameOver = true;
-    showGameResult(message.winner, waitForAutoFill);
-    saveGameState();
+function clearOnlineRoom() {
+    stopOnlinePolling();
+    if (onlineEntryTimer !== null) clearTimeout(onlineEntryTimer);
+    onlineEntryTimer = null;
+    onlineEntry = null;
+    dismissProposalPrompt();
+    activeConfirm?.finish("dismiss");
+    clearOnlineSession();
+    onlineRoomCode = onlinePlayerId = onlineToken = onlineColor = onlineState = onlineMutation = null;
+    pollingToken = null;
+    pollFailures = retryPollAt = 0;
+    onlinePhase = "waiting";
+    isOnlineMyTurn = false;
+    setOnlineSyncPending(false);
+    resetToIdleState();
+    updateOnlinePanel("idle");
 }
 
 function leaveRoom() {
-    hasNotifiedLeave = true;
-    hasNotifiedNetworkError = true;
-    const currentRoomCode = onlineRoomCode;
-    const currentPlayerId = onlinePlayerId;
-
-    stopOnlinePolling();
-
-    onlineRoomCode = null;
-    onlinePlayerId = null;
-    onlineColor = null;
-    isOnlineMyTurn = false;
-    onlinePhase = "waiting";
-    lastPromptedPendingBoardSize = null;
-    boardSizePromptResolver = null;
-    lastPromptedPendingRestart = false;
-    restartPromptResolver = null;
-    lastPromptedPendingUndo = false;
-    undoPromptResolver = null;
-
-    resetToIdleState();
-
-    if (currentRoomCode && currentPlayerId) {
-        apiRequest("/leave-room", "POST", { code: currentRoomCode, playerId: currentPlayerId }).catch((error) =>
-            console.error(error)
-        );
-    }
-
-    onlineToken = null;
-    updateOnlinePanel("idle");
-
-    setTimeout(() => {
-        hasNotifiedLeave = false;
-        hasNotifiedNetworkError = false;
-    }, 500);
+    const credentials = onlineEntry ? { entryKey: onlineEntry.entryKey } :
+        { code: onlineRoomCode, playerId: onlinePlayerId, token: onlineToken };
+    clearOnlineRoom();
+    return queueLeave(credentials);
 }
 
 function handleLeftRoom(reason) {
-    if (hasNotifiedLeave) return;
-    hasNotifiedLeave = true;
-    hasNotifiedNetworkError = true;
-    const msg = reason || "对手已离开房间";
-    alert(msg);
-
-    stopOnlinePolling();
-    onlineRoomCode = null;
-    onlineToken = null;
-    onlinePlayerId = null;
-    onlineColor = null;
-    isOnlineMyTurn = false;
-    onlinePhase = "waiting";
-    lastPromptedPendingBoardSize = null;
-    boardSizePromptResolver = null;
-    lastPromptedPendingRestart = false;
-    restartPromptResolver = null;
-    lastPromptedPendingUndo = false;
-    undoPromptResolver = null;
-
-    resetToIdleState();
-
-    updateOnlinePanel("idle");
-
-    setTimeout(() => {
-        hasNotifiedLeave = false;
-        hasNotifiedNetworkError = false;
-    }, 1000);
-}
-
-function handleOpponentLeft() {
-    if (hasNotifiedLeave) return;
-    hasNotifiedLeave = true;
-    hasNotifiedNetworkError = true;
-    alert("对手已离开房间");
-
-    resetToIdleState();
-
-    onlineColor = null;
-    isOnlineMyTurn = false;
-    onlinePhase = "waiting";
-
-    updateTurnText();
-    updateOnlinePanel("waiting");
-
-    setTimeout(() => {
-        hasNotifiedLeave = false;
-        hasNotifiedNetworkError = false;
-    }, 1000);
-}
-
-function handleNetworkError() {
-    if (hasNotifiedNetworkError) return;
-    hasNotifiedNetworkError = true;
-    alert("网络连接已断开，请检查网络后重新加入");
-
-    stopOnlinePolling();
-    onlineRoomCode = null;
-    onlineToken = null;
-    onlinePlayerId = null;
-    onlineColor = null;
-    isOnlineMyTurn = false;
-    onlinePhase = "waiting";
-    resetToIdleState();
-    updateOnlinePanel("idle");
-    onlineStatus.textContent = "网络错误，请检查网络连接";
-
-    setTimeout(() => {
-        hasNotifiedNetworkError = false;
-    }, 3000);
+    clearOnlineRoom();
+    alert(reason);
 }
 
 function updateOnlinePanel(state, stateData) {
     if (state === "idle") {
-        onlineStatus.textContent = "";
+        onlineStatus.textContent = pendingLeaves.length ? "正在确认离开旧房间..." : "";
         roomCodeDisplay.classList.add("hidden");
         leaveRoomBtn.classList.add("hidden");
-        createRoomBtn.disabled = false;
-        joinRoomBtn.disabled = false;
-        roomCodeInput.disabled = false;
+        createRoomBtn.disabled = !!pendingLeaves.length;
+        joinRoomBtn.disabled = !!pendingLeaves.length;
+        roomCodeInput.disabled = !!pendingLeaves.length;
         roomCodeInput.value = "";
         const colorDiv = document.getElementById("colorSelection");
         if (colorDiv) colorDiv.classList.add("hidden");
@@ -2353,17 +2105,7 @@ function chooseColor(color) {
         alert("请先加入房间");
         return;
     }
-    apiRequest("/choose-color", "POST", {
-        code: onlineRoomCode,
-        playerId: onlinePlayerId,
-        color: color
-    })
-        .then((data) => {
-            applyServerState(data.state);
-        })
-        .catch((error) => {
-            alert(error.message);
-        });
+    return sendOnlineAction("/choose-color", { color, expectedRound: onlineState?.round }, false);
 }
 
 if (chooseBlackBtn) {
@@ -2375,7 +2117,8 @@ if (chooseWhiteBtn) {
 
 // ==================== 启动游戏 ====================
 loadSavedTheme();
-if (!loadGameState()) {
+restorePendingLeaves();
+if (!restoreOnlineSession() && !loadGameState()) {
     initializeGame();
 }
 
