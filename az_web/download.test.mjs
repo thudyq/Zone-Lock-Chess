@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { downloadAsset } from "./download.mjs";
+import { downloadAsset, downloadVerifiedAsset } from "./download.mjs";
 
 test("download reports decoded progress regardless of compressed Content-Length", async () => {
     const progress = [];
@@ -51,5 +51,49 @@ test("Worker downloads the versioned runtime once and initializes each of the fo
     } finally {
         globalThis.fetch = originalFetch;
         delete globalThis.self;
+    }
+});
+
+const asset = {
+    url: new URL("https://thudyq.github.io/model?v=abc"),
+    cdnUrl: "https://cdn.jsdelivr.net/model",
+    bytes: 3,
+    sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+};
+
+test("Pages waits for slow verified CDN bytes without racing the origin", async () => {
+    const requests = [];
+    const { promise, resolve } = Promise.withResolvers();
+    const pending = downloadVerifiedAsset(asset, () => {}, url => {
+        requests.push(url);
+        return promise;
+    });
+    assert.deepEqual(requests, [asset.cdnUrl]);
+    resolve(new Response("abc"));
+    assert.equal(new TextDecoder().decode(await pending), "abc");
+    assert.deepEqual(requests, [asset.cdnUrl]);
+});
+
+test("Pages retries the original versioned URL after CDN failure or bad digest", async () => {
+    for (const failure of [() => { throw new TypeError("CORS"); },
+        () => new Response(null, { status: 503 }), () => new Response("ab"), () => new Response("xyz")]) {
+        const requests = [];
+        const data = await downloadVerifiedAsset(asset, () => {}, url => {
+            requests.push(url);
+            return url === asset.url ? new Response("abc") : failure();
+        });
+        assert.deepEqual(requests, [asset.cdnUrl, asset.url]);
+        assert.equal(new TextDecoder().decode(data), "abc");
+    }
+});
+
+test("self-hosted and unpinned assets stay same-origin", async () => {
+    for (const item of [{ ...asset, url: new URL("https://example.org/model") }, { ...asset, cdnUrl: null }]) {
+        const requests = [];
+        await downloadVerifiedAsset(item, () => {}, url => {
+            requests.push(url);
+            return new Response("abc");
+        });
+        assert.deepEqual(requests, [item.url]);
     }
 });
