@@ -16,6 +16,7 @@ function setup() {
         addEventListener(type, fn) { this.listeners[type] = fn; }
         click() { this.listeners.click?.(); }
         appendChild() {}
+        querySelector() { return null; }
         scrollTo() {}
     }
     const elements = new Map(Object.entries({ boardSize: "9", gameMode: "pvp", playerColorSelect: "1", aiDifficulty: "medium" })
@@ -61,6 +62,24 @@ function setup() {
     };
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
+
+test("automatic terminal fill refreshes legal move counts and undo restores them", () => {
+    const { run } = setup();
+    run("gameModeSelect.value='pvp'; boardSizeSelect.value='7'; initializeGame()");
+    assert.equal(run("moveCountText.textContent"), "黑棋可下：49    |    白棋可下：49");
+    run(`while (!gameOver) {
+        const moves = getLegalMoves(currentPlayer);
+        const { row, col } = moves[Math.min(1, moves.length - 1)];
+        handleMove(row, col);
+    }`);
+    assert.ok(run("board.flat().filter(Boolean).length > moveHistory.length"), "game includes automatic fill");
+    assert.equal(run("moveCountText.textContent"), "黑棋可下：0    |    白棋可下：0");
+    assert.match(run("turnText.textContent"), /^游戏结束：/);
+    run("undoMove()");
+    assert.equal(run("gameOver"), false);
+    assert.ok(run("countLegalMoves(PLAYER_BLACK) > 0 && countLegalMoves(PLAYER_WHITE) > 0"));
+    assert.equal(run("moveCountText.textContent"), run("`黑棋可下：${countLegalMoves(PLAYER_BLACK)}    |    白棋可下：${countLegalMoves(PLAYER_WHITE)}`"));
+});
 
 test("slow preparation warns without cancellation; retry preserves moves and resumes AI", async () => {
     const { run, workers, fireTimers } = setup();

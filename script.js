@@ -827,15 +827,13 @@ function updateAlphaZeroStatus() {
 function updateTurnText() {
     const isAlphaZero = gameModeSelect.value === "ai" && aiDifficultySelect.value === DIFFICULTY_ALPHAZERO;
     updateAlphaZeroStatus();
-    if (isReplayMode) {
-        turnText.textContent = `回放中：第 ${replayIndex} / ${moveHistory.length} 步`;
+    if (isReplayMode || gameOver) {
+        // 终局保留结束提示，但仍根据自动补齐后的棋盘更新可下点数量。
+        if (isReplayMode) turnText.textContent = `回放中：第 ${replayIndex} / ${moveHistory.length} 步`;
         const blackMoves = countLegalMoves(PLAYER_BLACK);
         const whiteMoves = countLegalMoves(PLAYER_WHITE);
         moveCountText.textContent = `黑棋可下：${blackMoves}    |    白棋可下：${whiteMoves}`;
         return;
-    }
-    if (gameOver) {
-        return; // 游戏结束时不更新文本，保留结束信息
     }
 
     if (isOnlineMode) {
